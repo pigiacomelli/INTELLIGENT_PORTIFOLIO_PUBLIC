@@ -30,6 +30,12 @@ const normalizeText = (value: unknown) => String(value ?? '')
 
 const normalizedHeaders = new Set(HEADER_ALIASES.map(normalizeText));
 
+const TOTAL_VALUE_HEADERS = [
+    'Valor Atualizado CURVA', 'Valor Atualizado MTM', 'Valor Atualizado FECHAMENTO', 'Valor Atualizado',
+    'Valor Total', 'Valor Bruto', 'Valor Liquido', 'Valor Líquido', 'Financeiro', 'Saldo Bruto',
+    'Saldo', 'Valor', 'Total', 'Valor de Mercado', 'Valor Aplicado'
+];
+
 const findValue = (row: Record<string, unknown>, possibleNames: string[]) => {
     const rowKeys = Object.keys(row);
     for (const name of possibleNames) {
@@ -113,11 +119,7 @@ const rowToAsset = (row: Record<string, unknown>, sheetName: string): Asset | nu
         ticker = String(rawProduct).trim();
     }
 
-    const totalValue = cleanNumber(findValue(row, [
-        'Valor Atualizado CURVA', 'Valor Atualizado MTM', 'Valor Atualizado FECHAMENTO', 'Valor Atualizado',
-        'Valor Total', 'Valor Bruto', 'Valor Liquido', 'Valor Líquido', 'Financeiro', 'Saldo Bruto',
-        'Saldo', 'Valor', 'Total', 'Valor de Mercado'
-    ]));
+    const totalValue = cleanNumber(findValue(row, TOTAL_VALUE_HEADERS));
     const quantity = cleanNumber(findValue(row, [
         'Quantidade', 'Quantidade Disponivel', 'Quantidade Disponível', 'Qtde', 'Qtd', 'Posicao', 'Posição', 'Cotas'
     ]));
@@ -139,6 +141,10 @@ const rowToAsset = (row: Record<string, unknown>, sheetName: string): Asset | nu
     else if (!sheetCategory && categoryText.includes('fundo')) category = 'fundos';
     else if (!sheetCategory && (categoryText.includes('imovel') || categoryText.includes('imovei'))) category = 'imoveis';
     else if (!sheetCategory && (categoryText.startsWith('coe') || categoryText.includes('certificado de operacoes estruturadas'))) category = 'coe';
+
+    // A quantidade de um COE não é uma avaliação financeira confiável. Sem valor
+    // atualizado/aplicado, é melhor sinalizar a ausência do que inventar R$ 1 por unidade.
+    if (category === 'coe' && totalValue <= 0) return null;
 
     const valueBased = ['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(category);
     let finalQuantity = quantity;
@@ -182,6 +188,7 @@ export const parseB3Workbook = (workbook: XLSX.WorkBook): B3ParseResult => {
     const sheets: B3SheetSummary[] = [];
     const warnings: string[] = [];
     let ignoredBorrowerPositions = 0;
+    let missingCoeValues = 0;
 
     for (const sheetName of workbook.SheetNames) {
         const sheet = workbook.Sheets[sheetName];
@@ -202,7 +209,15 @@ export const parseB3Workbook = (workbook: XLSX.WorkBook): B3ParseResult => {
                 }
             }
             const asset = rowToAsset(row, sheetName);
-            if (asset) targetAssets.push(asset);
+            if (asset) {
+                targetAssets.push(asset);
+            } else if (
+                sheetCategory === 'coe'
+                && String(findValue(row, ['Produto', 'Ativo', 'Ticker']) ?? '').trim()
+                && cleanNumber(findValue(row, TOTAL_VALUE_HEADERS)) <= 0
+            ) {
+                missingCoeValues += 1;
+            }
         });
         const imported = targetAssets.length - before;
         sheets.push({
@@ -217,18 +232,16 @@ export const parseB3Workbook = (workbook: XLSX.WorkBook): B3ParseResult => {
         });
     }
 
-    const regularPositionKeys = new Set(regularAssets.map(asset => (
-        `${asset.category}|${asset.ticker}|${normalizeText(asset['Instituição'])}`
-    )));
-    const uniqueLoanedAssets = loanedAssets.filter(asset => !regularPositionKeys.has(
-        `${asset.category}|${asset.ticker}|${normalizeText(asset['Instituição'])}`
-    ));
-    const duplicateLoans = loanedAssets.length - uniqueLoanedAssets.length;
-    const parsedAssets = [...regularAssets, ...uniqueLoanedAssets];
+    // A B3 separa a quantidade disponível da quantidade cedida em empréstimo.
+    // Ambas pertencem ao doador e precisam participar da consolidação.
+    const parsedAssets = [...regularAssets, ...loanedAssets];
 
     const consolidated = new Map<string, Asset>();
     parsedAssets.forEach(asset => {
-        const key = `${asset.category}|${asset.ticker}`;
+        // Mantém corretoras distintas separadas para não atribuir toda a posição
+        // à primeira instituição encontrada. Posições normais e emprestadas na
+        // mesma instituição continuam sendo somadas.
+        const key = `${asset.category}|${asset.ticker}|${normalizeText(asset['Instituição'])}`;
         const existing = consolidated.get(key);
         if (!existing) {
             consolidated.set(key, asset);
@@ -243,7 +256,7 @@ export const parseB3Workbook = (workbook: XLSX.WorkBook): B3ParseResult => {
     if (parsedAssets.length === 0 && sheets.some(sheet => sheet.recognized)) warnings.push('O arquivo é compatível, mas não contém posições para importar.');
     if (!sheets.some(sheet => sheet.recognized)) warnings.push('Nenhuma aba com o formato esperado da B3 foi encontrada.');
     if (ignoredBorrowerPositions > 0) warnings.push(`${ignoredBorrowerPositions} ${ignoredBorrowerPositions === 1 ? 'posição como tomador foi ignorada, pois representa ativo alugado' : 'posições como tomador foram ignoradas, pois representam ativos alugados'} de terceiros.`);
-    if (duplicateLoans > 0) warnings.push(`${duplicateLoans} ${duplicateLoans === 1 ? 'posição em empréstimo já constava na posição principal e não foi somada' : 'posições em empréstimo já constavam na posição principal e não foram somadas'} novamente.`);
+    if (missingCoeValues > 0) warnings.push(`${missingCoeValues} ${missingCoeValues === 1 ? 'posição de COE foi ignorada porque não possui valor atualizado ou aplicado' : 'posições de COE foram ignoradas porque não possuem valor atualizado ou aplicado'}.`);
 
     return { assets: [...consolidated.values()], sheets, warnings };
 };

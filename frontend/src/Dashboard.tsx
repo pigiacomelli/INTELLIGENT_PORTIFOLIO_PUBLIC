@@ -329,13 +329,13 @@ const Dashboard = () => {
             .sort((a, b) => b.value - a.value);
 
         const uniqueAssetIdentifiers = new Set<string>();
-        Object.values(portfolio.ativos).forEach(catAssets => {
+        Object.entries(portfolio.ativos).forEach(([category, catAssets]) => {
             (catAssets || []).forEach(a => {
                 if (!a) return;
                 const ticker = (a.ticker || '').toUpperCase().trim();
                 const name = (a.Nome || a.Produto || a.Emissor || '').toUpperCase().trim();
                 if (ticker || name) {
-                    uniqueAssetIdentifiers.add(`${ticker}|${name}`);
+                    uniqueAssetIdentifiers.add(`${category}|${ticker || name}`);
                 }
             });
         });
@@ -354,7 +354,23 @@ const Dashboard = () => {
 
     const stats = useMemo(() => {
         const all = Object.entries(portfolio.ativos).flatMap(([category, assets]) => (assets || []).map(a => ({ ...a, category })));
-        const top5 = [...all].sort((a, b) => ((b["Valor Atualizado"] || b.Quantidade) || 0) - ((a["Valor Atualizado"] || a.Quantidade) || 0)).slice(0, 5);
+        const groupedByAsset = new Map<string, any>();
+        all.forEach(asset => {
+            const key = `${asset.category}|${asset.ticker}`;
+            const existing = groupedByAsset.get(key);
+            if (!existing) {
+                groupedByAsset.set(key, { ...asset });
+                return;
+            }
+            groupedByAsset.set(key, {
+                ...existing,
+                Quantidade: (existing.Quantidade || 0) + (asset.Quantidade || 0),
+                'Valor Atualizado': (existing['Valor Atualizado'] || 0) + (asset['Valor Atualizado'] || 0),
+                Instituição: existing.Instituição === asset.Instituição ? existing.Instituição : 'Múltiplas instituições'
+            });
+        });
+        const groupedAssets = [...groupedByAsset.values()];
+        const top5 = [...groupedAssets].sort((a, b) => ((b["Valor Atualizado"] || b.Quantidade) || 0) - ((a["Valor Atualizado"] || a.Quantidade) || 0)).slice(0, 5);
 
         const insts: { [key: string]: number } = {};
         all.forEach(a => { insts[a["Instituição"] || "Outros"] = (insts[a["Instituição"] || "Outros"] || 0) + (a["Valor Atualizado"] || a.Quantidade); });
@@ -381,7 +397,7 @@ const Dashboard = () => {
         const fgcWarnings = rfEmissoresData.filter(e => e.value > 250000);
 
         const totalWithCaixa = totalValue + caixaTotal;
-        const concentrationRisk = all.filter(a => ((a["Valor Atualizado"] || 0) / (totalWithCaixa || 1)) > 0.15);
+        const concentrationRisk = groupedAssets.filter(a => ((a["Valor Atualizado"] || 0) / (totalWithCaixa || 1)) > 0.15);
 
         return {
             top5,
@@ -406,7 +422,11 @@ const Dashboard = () => {
             });
             return Object.entries(idxs).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
         }
-        return (portfolio.ativos[activeTab] || []).map(a => ({ name: a.ticker, value: a['Valor Atualizado'] || a.Quantidade }));
+        const byTicker = new Map<string, number>();
+        (portfolio.ativos[activeTab] || []).forEach(a => {
+            byTicker.set(a.ticker, (byTicker.get(a.ticker) || 0) + (a['Valor Atualizado'] || a.Quantidade || 0));
+        });
+        return [...byTicker.entries()].map(([name, value]) => ({ name, value }));
     };
     return (
         <div className="dashboard-shell" style={{ display: 'flex', height: '100vh', width: '100vw', backgroundColor: 'var(--bg-dark)', color: 'var(--text-main)', fontFamily: "'Inter', sans-serif", overflow: 'hidden' }}>

@@ -145,7 +145,7 @@ export const B3Importer: React.FC<B3ImporterProps> = ({ onImport, onClose }) => 
                         <thead><tr><th>Ativo</th><th>Classe</th><th>Quantidade</th><th>Valor</th></tr></thead>
                         <tbody>
                             {result.assets.map(asset => (
-                                <tr key={`${asset.category}-${asset.ticker}`}>
+                                <tr key={`${asset.category}-${asset.ticker}-${asset['Instituição'] || 'sem-instituicao'}`}>
                                     <td><strong>{asset.ticker}</strong></td>
                                     <td>{CATEGORIES.find(category => category.id === asset.category)?.label || asset.category}</td>
                                     <td>{asset.Quantidade.toLocaleString('pt-BR')}</td>
