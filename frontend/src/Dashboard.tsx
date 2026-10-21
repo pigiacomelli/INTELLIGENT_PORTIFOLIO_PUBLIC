@@ -22,16 +22,17 @@ import { EmptyPortfolio } from './components/EmptyPortfolio';
 import { PortfolioSummary } from './components/PortfolioSummary';
 import { PortfolioTable } from './components/PortfolioTable';
 import { AssetAllocationChart } from './components/AssetAllocationChart';
-import { MercadoHoje } from './components/MercadoHoje';
-import { AIChat } from './components/AIChat';
-import { B3Importer } from './components/B3Importer';
 import { HowItWorksModal } from './components/HowItWorksModal';
 import { TABS, B3_INSTITUTIONS, COLORS, CATEGORIES } from './utils/dashboardUtils';
+import { assetValue } from './utils/portfolioMath';
 
 import axios from 'axios';
 import { Sidebar } from './components/Sidebar';
 
 const portfolioDataInitial = { ativos: {}, totais: {} };
+const B3Importer = React.lazy(() => import('./components/B3Importer').then(module => ({ default: module.B3Importer })));
+const MercadoHoje = React.lazy(() => import('./components/MercadoHoje').then(module => ({ default: module.MercadoHoje })));
+const AIChat = React.lazy(() => import('./components/AIChat').then(module => ({ default: module.AIChat })));
 
 const Modal = ({ isOpen, onClose, title, children }: { isOpen: boolean, onClose: () => void, title: string, children: React.ReactNode }) => {
     if (!isOpen) return null;
@@ -56,6 +57,7 @@ const Dashboard = () => {
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
     const [isHowItWorksOpen, setIsHowItWorksOpen] = useState(false);
     const [showAIChat, setShowAIChat] = useState(false);
+    const [chatOpened, setChatOpened] = useState(false);
     const [editingAsset, setEditingAsset] = useState<{ category: string, index: number, asset: Asset } | null>(null);
     const [isSaving, setIsSaving] = useState(false);
     const [sidebarView, setSidebarView] = useState('carteira');
@@ -316,7 +318,7 @@ const Dashboard = () => {
         let investedTotal = 0;
         let caixaSum = 0;
         Object.entries(portfolio.ativos).forEach(([cat, catAssets]) => {
-            const catSum = (catAssets || []).reduce((acc: number, a: any) => acc + (a['Valor Atualizado'] || a.Quantidade || 0), 0);
+            const catSum = (catAssets || []).reduce((acc: number, a: Asset) => acc + assetValue(a), 0);
             categoryTotals[cat] = catSum;
             if (cat === 'caixa') caixaSum += catSum;
             else investedTotal += catSum;
@@ -365,22 +367,22 @@ const Dashboard = () => {
             groupedByAsset.set(key, {
                 ...existing,
                 Quantidade: (existing.Quantidade || 0) + (asset.Quantidade || 0),
-                'Valor Atualizado': (existing['Valor Atualizado'] || 0) + (asset['Valor Atualizado'] || 0),
+                'Valor Atualizado': assetValue(existing) + assetValue(asset),
                 Instituição: existing.Instituição === asset.Instituição ? existing.Instituição : 'Múltiplas instituições'
             });
         });
         const groupedAssets = [...groupedByAsset.values()];
-        const top5 = [...groupedAssets].sort((a, b) => ((b["Valor Atualizado"] || b.Quantidade) || 0) - ((a["Valor Atualizado"] || a.Quantidade) || 0)).slice(0, 5);
+        const top5 = [...groupedAssets].sort((a, b) => assetValue(b) - assetValue(a)).slice(0, 5);
 
         const insts: { [key: string]: number } = {};
-        all.forEach(a => { insts[a["Instituição"] || "Outros"] = (insts[a["Instituição"] || "Outros"] || 0) + (a["Valor Atualizado"] || a.Quantidade); });
+        all.forEach(a => { insts[a["Instituição"] || "Outros"] = (insts[a["Instituição"] || "Outros"] || 0) + assetValue(a); });
         const instData = Object.entries(insts).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
 
         const getIndexerDistribution = (assetsList: any[]) => {
             const idxs: { [key: string]: number } = {};
             assetsList.forEach(a => {
                 const idx = a["indexador"] || "Indeterminado";
-                idxs[idx] = (idxs[idx] || 0) + (a["Valor Atualizado"] || a.Quantidade || 0);
+                idxs[idx] = (idxs[idx] || 0) + assetValue(a);
             });
             return Object.entries(idxs).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
         };
@@ -391,13 +393,13 @@ const Dashboard = () => {
         const rfEmissores: { [key: string]: number } = {};
         (portfolio.ativos['renda_fixa'] || []).forEach(a => {
             const emissor = a.Emissor || a.Instituição || "Outros";
-            rfEmissores[emissor] = (rfEmissores[emissor] || 0) + (a["Valor Atualizado"] || a.Quantidade);
+            rfEmissores[emissor] = (rfEmissores[emissor] || 0) + assetValue(a);
         });
         const rfEmissoresData = Object.entries(rfEmissores).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
         const fgcWarnings = rfEmissoresData.filter(e => e.value > 250000);
 
         const totalWithCaixa = totalValue + caixaTotal;
-        const concentrationRisk = groupedAssets.filter(a => ((a["Valor Atualizado"] || 0) / (totalWithCaixa || 1)) > 0.15);
+        const concentrationRisk = groupedAssets.filter(a => (assetValue(a) / (totalWithCaixa || 1)) > 0.15);
 
         return {
             top5,
@@ -418,13 +420,13 @@ const Dashboard = () => {
             const idxs: { [key: string]: number } = {};
             assets.forEach(a => {
                 const idx = a["indexador"] || "Indeterminado";
-                idxs[idx] = (idxs[idx] || 0) + (a["Valor Atualizado"] || a.Quantidade || 0);
+                idxs[idx] = (idxs[idx] || 0) + assetValue(a);
             });
             return Object.entries(idxs).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
         }
         const byTicker = new Map<string, number>();
         (portfolio.ativos[activeTab] || []).forEach(a => {
-            byTicker.set(a.ticker, (byTicker.get(a.ticker) || 0) + (a['Valor Atualizado'] || a.Quantidade || 0));
+            byTicker.set(a.ticker, (byTicker.get(a.ticker) || 0) + assetValue(a));
         });
         return [...byTicker.entries()].map(([name, value]) => ({ name, value }));
     };
@@ -554,7 +556,9 @@ const Dashboard = () => {
                         </div>
                     ) : sidebarView === 'mercado' ? (
                         <div style={{ maxWidth: '1600px', margin: '0 auto' }}>
-                            <MercadoHoje userAssets={portfolio.ativos} />
+                            <React.Suspense fallback={<p className="import-helper">Carregando mercado…</p>}>
+                                <MercadoHoje userAssets={portfolio.ativos} />
+                            </React.Suspense>
                         </div>
                     ) : (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', maxWidth: '1800px', margin: '0 auto', width: '100%' }}>
@@ -669,14 +673,14 @@ const Dashboard = () => {
             </div >
 
             {/* Float Elements & Modals */}
-            < button onClick={() => setShowAIChat(!showAIChat)} style={{ position: 'fixed', bottom: '2.5rem', right: '3rem', width: '64px', height: '64px', borderRadius: '20px', background: 'var(--accent-blue)', border: 'none', color: 'white', display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', zIndex: 1000, transition: 'all 0.3s', transform: showAIChat ? 'rotate(45deg)' : 'none', boxShadow: '0 8px 30px rgba(56, 189, 248, 0.4)' }}> {showAIChat ? <X size={28} /> : <Sparkles size={28} />}</button >
+            < button onClick={() => { if (!showAIChat) setChatOpened(true); setShowAIChat(!showAIChat); }} style={{ position: 'fixed', bottom: '2.5rem', right: '3rem', width: '64px', height: '64px', borderRadius: '20px', background: 'var(--accent-blue)', border: 'none', color: 'white', display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', zIndex: 1000, transition: 'all 0.3s', transform: showAIChat ? 'rotate(45deg)' : 'none', boxShadow: '0 8px 30px rgba(56, 189, 248, 0.4)' }}> {showAIChat ? <X size={28} /> : <Sparkles size={28} />}</button >
 
             <div style={{ position: 'fixed', top: '2rem', right: showAIChat ? '3rem' : '-500px', bottom: '2.5rem', width: '450px', background: 'var(--bg-panel)', border: '1px solid var(--glass-border)', borderRadius: '24px', boxShadow: '0 20px 50px rgba(0, 0, 0, 0.6)', zIndex: 1001, display: 'flex', flexDirection: 'column', transition: 'all 0.5s cubic-bezier(0.4, 0, 0.2, 1)', opacity: showAIChat ? 1 : 0, overflow: 'hidden' }}>
                 <div style={{ padding: '2rem', background: 'rgba(30, 41, 59, 0.5)', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}><div style={{ background: 'rgba(56, 189, 248, 0.1)', padding: '0.8rem', borderRadius: '14px' }}><Sparkles size={24} color="var(--accent-blue)" /></div><div><span style={{ fontWeight: 900, fontSize: '1.2rem', display: 'block', color: 'var(--text-main)', letterSpacing: '-0.5px' }}>Consultor IA</span><span style={{ fontSize: '0.85rem', color: 'var(--text-muted)', fontWeight: 600 }}>Cérebro Quantitativo Ativo</span></div></div>
                     <button onClick={() => setShowAIChat(false)} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', outline: 'none' }}><X size={24} /></button>
                 </div>
-                <div style={{ flex: 1, overflow: 'hidden' }}><AIChat /></div>
+                <div style={{ flex: 1, overflow: 'hidden' }}>{chatOpened && <React.Suspense fallback={<p className="import-helper">Carregando consultor…</p>}><AIChat /></React.Suspense>}</div>
             </div>
 
             {/* Existing Modals */}
@@ -839,7 +843,9 @@ const Dashboard = () => {
             </Modal>
 
             <Modal isOpen={isImportModalOpen} onClose={() => setIsImportModalOpen(false)} title="Importar Planilha B3">
-                <B3Importer onImport={handleBatchImport} onClose={() => setIsImportModalOpen(false)} />
+                {isImportModalOpen && <React.Suspense fallback={<p className="import-helper">Preparando leitura da planilha…</p>}>
+                    <B3Importer onImport={handleBatchImport} onClose={() => setIsImportModalOpen(false)} />
+                </React.Suspense>}
             </Modal>
 
             <Modal isOpen={isCreatingPortfolio} onClose={() => setIsCreatingPortfolio(false)} title="Nova Carteira">

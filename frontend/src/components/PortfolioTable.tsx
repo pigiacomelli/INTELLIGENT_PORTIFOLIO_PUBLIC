@@ -2,6 +2,7 @@ import React from 'react';
 import { Pencil, Trash2, ExternalLink, Info, TrendingUp, TrendingDown, Building2, Layers, Hash, Tag, Database, DollarSign, BarChart, Activity, ArrowUpRight } from 'lucide-react';
 import type { Asset } from '../utils/dashboardUtils';
 import { EmptyPortfolio } from './EmptyPortfolio';
+import { assetValue } from '../utils/portfolioMath';
 
 interface PortfolioTableProps {
     assets: Asset[];
@@ -12,8 +13,8 @@ interface PortfolioTableProps {
 }
 
 export const PortfolioTable: React.FC<PortfolioTableProps> = ({ assets, activeTab, onEdit, onDelete, onAddAsset }) => {
-    const catTotal = assets.reduce((acc: number, curr: any) => acc + (curr["Valor Atualizado"] || curr.Quantidade || 0), 0);
-    const sortedAssets = [...assets].map((a, i) => ({ ...a, _originalIndex: i })).sort((a, b) => (b["Valor Atualizado"] || b.Quantidade || 0) - (a["Valor Atualizado"] || a.Quantidade || 0));
+    const catTotal = assets.reduce((acc, curr) => acc + assetValue(curr), 0);
+    const sortedAssets = [...assets].map((a, i) => ({ ...a, _originalIndex: i })).sort((a, b) => assetValue(b) - assetValue(a));
     const valueBasedCategory = ['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(activeTab);
 
     if (assets.length === 0) {
@@ -50,7 +51,7 @@ export const PortfolioTable: React.FC<PortfolioTableProps> = ({ assets, activeTa
                 </thead>
                 <tbody style={{ fontSize: '0.95rem' }}>
                     {sortedAssets.map((asset, idx) => {
-                        const valor = asset["Valor Atualizado"] || asset.Quantidade || 0;
+                        const valor = assetValue(asset);
                         const percent = ((valor / (catTotal || 1)) * 100).toFixed(1);
 
                         return (

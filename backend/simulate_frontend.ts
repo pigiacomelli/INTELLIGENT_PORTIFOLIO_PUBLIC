@@ -8,12 +8,12 @@ const JWT_SECRET = process.env.JWT_SECRET || 'fallback_secret_for_development_on
 
 async function simulateRequest() {
     const token = jwt.sign(
-        { userId: 2, email: 'pietrogiacomelli8@gmail.com' },
+        { userId: 1, email: 'test@example.com' },
         JWT_SECRET,
         { expiresIn: '1h' }
     );
 
-    console.log('Simulating request for user 2...');
+    console.log('Simulating request for test user...');
     try {
         const res = await axios.get('http://localhost:3001/api/portfolio', {
             headers: { Authorization: `Bearer ${token}` }

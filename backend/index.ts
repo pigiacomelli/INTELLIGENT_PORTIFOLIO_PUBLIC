@@ -78,7 +78,7 @@ const getDashboardWithCurrentPrices = async (userId: number, portfolioId?: numbe
         currentPrices[symbol] = price.price;
     });
 
-    return portfolioService.getDashboardFormat(userId, currentPrices, portfolioId);
+    return portfolioService.getDashboardFormat(userId, currentPrices, portfolioId, symbolsData);
 };
 
 // Rate limiters

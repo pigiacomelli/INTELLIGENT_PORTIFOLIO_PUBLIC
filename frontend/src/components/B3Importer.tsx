@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import { AlertCircle, CheckCircle2, FileSpreadsheet, RefreshCw, Upload, X } from 'lucide-react';
 import { CATEGORIES, type Asset } from '../utils/dashboardUtils';
 import { parseB3Workbook, type B3ParseResult } from '../utils/b3Parser';
+import { assetValue } from '../utils/portfolioMath';
 
 interface B3ImporterProps {
     onImport: (assets: Asset[]) => Promise<void> | void;
@@ -112,8 +113,11 @@ export const B3Importer: React.FC<B3ImporterProps> = ({ onImport, onClose }) => 
         );
     }
 
-    const total = result.assets.reduce((sum, asset) => sum + (asset['Valor Atualizado'] || 0), 0);
+    const total = result.assets.reduce((sum, asset) => sum + assetValue(asset), 0);
     const empty = result.assets.length === 0;
+    const sourceTotal = result.sheets.reduce((sum, sheet) => sum + (sheet.sourceTotal || 0), 0);
+    const hasAllSourceTotals = result.sheets.length > 0 && result.sheets.every(sheet => sheet.sourceTotal !== undefined);
+    const reconciled = hasAllSourceTotals && Math.abs(total - sourceTotal) <= 0.02;
 
     return (
         <div className="importer-stack">
@@ -121,15 +125,26 @@ export const B3Importer: React.FC<B3ImporterProps> = ({ onImport, onClose }) => 
                 {empty ? <AlertCircle size={26} /> : <CheckCircle2 size={26} />}
                 <div>
                     <strong>{empty ? 'Arquivo reconhecido, sem posições' : `${result.assets.length} ativos encontrados`}</strong>
-                    <span>{empty ? 'As abas estão no formato esperado, mas contêm apenas os cabeçalhos.' : `${formatCurrency(total)} em posições consolidadas`}</span>
+                    <span>{empty ? 'Nenhuma posição com valor válido foi encontrada. Confira os avisos abaixo.' : `${formatCurrency(total)} em posições consolidadas`}</span>
                 </div>
             </div>
+
+            <div className="import-reconciliation" aria-label="Conferência da planilha">
+                <div><span>Linhas importadas</span><strong>{result.sheets.reduce((sum, sheet) => sum + sheet.imported, 0)}</strong></div>
+                <div><span>Valor das posições</span><strong>{formatCurrency(total)}</strong></div>
+                <div><span>Total informado pela B3</span><strong>{hasAllSourceTotals ? formatCurrency(sourceTotal) : 'Não disponível'}</strong></div>
+                <div className={reconciled ? 'is-matched' : 'is-review'}><span>Conferência</span><strong>{!hasAllSourceTotals ? 'Sem total para comparar' : reconciled ? 'Valores conferem' : 'Verifique os avisos'}</strong></div>
+            </div>
+            <p className="import-helper">Esta conferência usa os valores da planilha. Depois de importar, ativos com cotação de mercado podem variar no painel.</p>
 
             <div className="import-sheet-list" aria-label="Abas analisadas">
                 {result.sheets.map(sheet => (
                     <div key={sheet.name} className="import-sheet-row">
-                        <span>{sheet.name}</span>
-                        <small>{sheet.note || `${sheet.imported} importado${sheet.imported === 1 ? '' : 's'}`}</small>
+                        <span>{sheet.name}<small>{sheet.note || `${sheet.imported} de ${sheet.rows} posições importadas`}</small></span>
+                        <span className="import-sheet-row__values">
+                            <strong>{formatCurrency(sheet.importedValue)}</strong>
+                            <small>{sheet.sourceTotal === undefined ? 'Sem total B3' : `B3: ${formatCurrency(sheet.sourceTotal)}`}</small>
+                        </span>
                     </div>
                 ))}
             </div>
@@ -142,14 +157,15 @@ export const B3Importer: React.FC<B3ImporterProps> = ({ onImport, onClose }) => 
             {!empty && (
                 <div className="import-preview">
                     <table>
-                        <thead><tr><th>Ativo</th><th>Classe</th><th>Quantidade</th><th>Valor</th></tr></thead>
+                        <thead><tr><th>Ativo</th><th>Instituição</th><th>Classe</th><th>Quantidade</th><th>Valor</th></tr></thead>
                         <tbody>
                             {result.assets.map(asset => (
                                 <tr key={`${asset.category}-${asset.ticker}-${asset['Instituição'] || 'sem-instituicao'}`}>
                                     <td><strong>{asset.ticker}</strong></td>
+                                    <td>{asset['Instituição'] || 'Não informada'}</td>
                                     <td>{CATEGORIES.find(category => category.id === asset.category)?.label || asset.category}</td>
                                     <td>{asset.Quantidade.toLocaleString('pt-BR')}</td>
-                                    <td>{formatCurrency(asset['Valor Atualizado'] || 0)}</td>
+                                    <td>{formatCurrency(assetValue(asset))}</td>
                                 </tr>
                             ))}
                         </tbody>

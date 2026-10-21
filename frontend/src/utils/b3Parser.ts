@@ -7,6 +7,8 @@ export interface B3SheetSummary {
     imported: number;
     ignored: number;
     recognized: boolean;
+    importedValue: number;
+    sourceTotal?: number;
     note?: string;
 }
 
@@ -33,7 +35,7 @@ const normalizedHeaders = new Set(HEADER_ALIASES.map(normalizeText));
 const TOTAL_VALUE_HEADERS = [
     'Valor Atualizado CURVA', 'Valor Atualizado MTM', 'Valor Atualizado FECHAMENTO', 'Valor Atualizado',
     'Valor Total', 'Valor Bruto', 'Valor Liquido', 'Valor Líquido', 'Financeiro', 'Saldo Bruto',
-    'Saldo', 'Valor', 'Total', 'Valor de Mercado', 'Valor Aplicado'
+    'Saldo', 'Valor', 'Total', 'Valor de Mercado'
 ];
 
 const findValue = (row: Record<string, unknown>, possibleNames: string[]) => {
@@ -55,8 +57,24 @@ const cleanNumber = (value: unknown): number => {
     return Number.isFinite(parsed) ? parsed : 0;
 };
 
-const findHeaderRow = (sheet: XLSX.WorkSheet) => {
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null, blankrows: false, raw: true });
+const findPositiveNumber = (row: Record<string, unknown>, names: string[]): number => {
+    for (const name of names) {
+        const value = cleanNumber(findValue(row, [name]));
+        if (value > 0) return value;
+    }
+    return 0;
+};
+
+const sourceSheetTotal = (grid: unknown[][]): number | undefined => {
+    for (let index = grid.length - 2; index >= 0; index--) {
+        if (!(grid[index] || []).some(cell => normalizeText(cell) === 'total')) continue;
+        const values = (grid[index + 1] || []).filter((cell): cell is number => typeof cell === 'number' && Number.isFinite(cell));
+        if (values.length) return values[values.length - 1];
+    }
+    return undefined;
+};
+
+const findHeaderRow = (rows: unknown[][]) => {
     let bestRow = 0;
     let bestScore = 0;
     rows.slice(0, 12).forEach((row, index) => {
@@ -119,7 +137,7 @@ const rowToAsset = (row: Record<string, unknown>, sheetName: string): Asset | nu
         ticker = String(rawProduct).trim();
     }
 
-    const totalValue = cleanNumber(findValue(row, TOTAL_VALUE_HEADERS));
+    const totalValue = findPositiveNumber(row, TOTAL_VALUE_HEADERS);
     const quantity = cleanNumber(findValue(row, [
         'Quantidade', 'Quantidade Disponivel', 'Quantidade Disponível', 'Qtde', 'Qtd', 'Posicao', 'Posição', 'Cotas'
     ]));
@@ -142,18 +160,14 @@ const rowToAsset = (row: Record<string, unknown>, sheetName: string): Asset | nu
     else if (!sheetCategory && (categoryText.includes('imovel') || categoryText.includes('imovei'))) category = 'imoveis';
     else if (!sheetCategory && (categoryText.startsWith('coe') || categoryText.includes('certificado de operacoes estruturadas'))) category = 'coe';
 
-    // A quantidade de um COE não é uma avaliação financeira confiável. Sem valor
-    // atualizado/aplicado, é melhor sinalizar a ausência do que inventar R$ 1 por unidade.
-    if (category === 'coe' && totalValue <= 0) return null;
+    // Para posições por valor, a quantidade nominal e o custo aplicado não são cotação atual.
+    if (['coe', 'renda_fixa', 'tesouro'].includes(category) && totalValue <= 0) return null;
 
     const valueBased = ['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(category);
     let finalQuantity = quantity;
     let finalPrice = unitPrice;
     if (totalValue > 0 && valueBased) {
         finalQuantity = totalValue;
-        finalPrice = 1;
-    } else if (valueBased && quantity > 0) {
-        finalQuantity = quantity;
         finalPrice = 1;
     } else if (totalValue > 0 && quantity > 0) {
         finalPrice = totalValue / quantity;
@@ -188,23 +202,29 @@ export const parseB3Workbook = (workbook: XLSX.WorkBook): B3ParseResult => {
     const sheets: B3SheetSummary[] = [];
     const warnings: string[] = [];
     let ignoredBorrowerPositions = 0;
-    let missingCoeValues = 0;
+    let missingValues = 0;
 
     for (const sheetName of workbook.SheetNames) {
         const sheet = workbook.Sheets[sheetName];
         const sheetCategory = categoryFromSheet(sheetName);
-        const { headerRow, recognized } = findHeaderRow(sheet);
+        const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null, blankrows: false, raw: true });
+        const { headerRow, recognized } = findHeaderRow(grid);
         const rows = recognized
             ? XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { range: headerRow, defval: null, raw: true })
             : [];
 
         const targetAssets = sheetCategory === 'emprestimos' ? loanedAssets : regularAssets;
         const before = targetAssets.length;
+        let positionRows = 0;
         rows.forEach(row => {
+            const hasProduct = String(findValue(row, ['Produto', 'Ativo', 'Ticker', 'Código de Negociação']) ?? '').trim().length > 0;
+            if (!hasProduct) return;
+            if (normalizeText(findValue(row, ['Produto', 'Ativo', 'Ticker'])) === 'total') return;
+            positionRows += 1;
             if (sheetCategory === 'emprestimos') {
                 const nature = normalizeText(findValue(row, ['Natureza', 'Posição', 'Posicao']));
                 if (!nature.startsWith('doador')) {
-                    if (String(findValue(row, ['Produto', 'Ativo', 'Ticker']) ?? '').trim()) ignoredBorrowerPositions += 1;
+                    ignoredBorrowerPositions += 1;
                     return;
                 }
             }
@@ -212,23 +232,26 @@ export const parseB3Workbook = (workbook: XLSX.WorkBook): B3ParseResult => {
             if (asset) {
                 targetAssets.push(asset);
             } else if (
-                sheetCategory === 'coe'
-                && String(findValue(row, ['Produto', 'Ativo', 'Ticker']) ?? '').trim()
-                && cleanNumber(findValue(row, TOTAL_VALUE_HEADERS)) <= 0
+                ['coe', 'renda_fixa', 'tesouro'].includes(sheetCategory || '')
+                && findPositiveNumber(row, TOTAL_VALUE_HEADERS) <= 0
             ) {
-                missingCoeValues += 1;
+                missingValues += 1;
             }
         });
         const imported = targetAssets.length - before;
+        const importedValue = targetAssets.slice(before).reduce((sum, asset) => sum + (asset['Valor Atualizado'] || 0), 0);
+        const sourceTotal = sourceSheetTotal(grid);
         sheets.push({
             name: sheetName,
-            rows: rows.length,
+            rows: positionRows,
             imported,
-            ignored: Math.max(0, rows.length - imported),
+            ignored: Math.max(0, positionRows - imported),
             recognized: recognized || sheetCategory !== null,
+            importedValue,
+            sourceTotal,
             note: sheetCategory === 'emprestimos'
                 ? `${imported} ${imported === 1 ? 'posição' : 'posições'} como doador ${imported === 1 ? 'incluída' : 'incluídas'}`
-                : rows.length === 0 && (recognized || sheetCategory !== null) ? 'Aba válida, sem posições.' : undefined
+                : positionRows === 0 && (recognized || sheetCategory !== null) ? 'Aba válida, sem posições.' : undefined
         });
     }
 
@@ -256,7 +279,12 @@ export const parseB3Workbook = (workbook: XLSX.WorkBook): B3ParseResult => {
     if (parsedAssets.length === 0 && sheets.some(sheet => sheet.recognized)) warnings.push('O arquivo é compatível, mas não contém posições para importar.');
     if (!sheets.some(sheet => sheet.recognized)) warnings.push('Nenhuma aba com o formato esperado da B3 foi encontrada.');
     if (ignoredBorrowerPositions > 0) warnings.push(`${ignoredBorrowerPositions} ${ignoredBorrowerPositions === 1 ? 'posição como tomador foi ignorada, pois representa ativo alugado' : 'posições como tomador foram ignoradas, pois representam ativos alugados'} de terceiros.`);
-    if (missingCoeValues > 0) warnings.push(`${missingCoeValues} ${missingCoeValues === 1 ? 'posição de COE foi ignorada porque não possui valor atualizado ou aplicado' : 'posições de COE foram ignoradas porque não possuem valor atualizado ou aplicado'}.`);
+    if (missingValues > 0) warnings.push(`${missingValues} ${missingValues === 1 ? 'posição sem valor atualizado foi ignorada' : 'posições sem valor atualizado foram ignoradas'}. Confira a aba de origem.`);
+    for (const summary of sheets) {
+        if (summary.sourceTotal !== undefined && Math.abs(summary.sourceTotal - summary.importedValue) > 0.02) {
+            warnings.push(`A aba ${summary.name} difere do total informado pela B3 em ${Math.abs(summary.sourceTotal - summary.importedValue).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}.`);
+        }
+    }
 
     return { assets: [...consolidated.values()], sheets, warnings };
 };

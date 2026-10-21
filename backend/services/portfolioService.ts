@@ -19,6 +19,17 @@ export interface PortfolioAsset {
 }
 
 export class PortfolioService {
+    private priceFor(asset: PortfolioAsset, currentPrices: Record<string, number>): number {
+        const quote = currentPrices[asset.symbol];
+        if (Number.isFinite(quote) && quote > 0) return quote;
+        return Number.isFinite(asset.avg_price) && asset.avg_price > 0 ? asset.avg_price : 0;
+    }
+
+    private valueFor(asset: PortfolioAsset, currentPrices: Record<string, number>): number {
+        const quantity = Number(asset.quantity);
+        return Number.isFinite(quantity) && quantity > 0 ? quantity * this.priceFor(asset, currentPrices) : 0;
+    }
+
     async getUserPortfolio(userId: number = 1, portfolioId?: number): Promise<PortfolioAsset[]> {
         const db = await getDb();
 
@@ -67,8 +78,7 @@ export class PortfolioService {
         const assets = portfolio || await this.getUserPortfolio(userId, portfolioId);
         let total = 0;
         for (const asset of assets) {
-            const priceToUse = currentPrices[asset.symbol] || asset.avg_price || 1;
-            total += (asset.quantity * priceToUse);
+            total += this.valueFor(asset, currentPrices);
         }
         return total;
     }
@@ -82,8 +92,7 @@ export class PortfolioService {
             let type = asset.type || 'acoes';
             if (!validCategories.includes(type)) type = 'acoes';
 
-            const priceToUse = currentPrices[asset.symbol] || asset.avg_price || 1;
-            const value = asset.quantity * priceToUse;
+            const value = this.valueFor(asset, currentPrices);
 
             allocation[type] = (allocation[type] || 0) + value;
         }
@@ -97,8 +106,7 @@ export class PortfolioService {
 
         for (const asset of assets) {
             const sector = asset.sector || 'Outros';
-            const priceToUse = currentPrices[asset.symbol] || asset.avg_price || 1;
-            const value = asset.quantity * priceToUse;
+            const value = this.valueFor(asset, currentPrices);
 
             exposure[sector] = (exposure[sector] || 0) + value;
         }
@@ -117,12 +125,14 @@ export class PortfolioService {
     }
 
     // Helper to format data for the frontend dashboard
-    async getDashboardFormat(userId: number = 1, currentPrices: Record<string, number> = {}, portfolioId?: number) {
-        const portfolio = await this.getUserPortfolio(userId, portfolioId);
+    async getDashboardFormat(userId: number = 1, currentPrices: Record<string, number> = {}, portfolioId?: number, loadedPortfolio?: PortfolioAsset[]) {
+        const portfolio = loadedPortfolio || await this.getUserPortfolio(userId, portfolioId);
 
         const ativos: Record<string, any[]> = {};
         const totais: Record<string, number> = {};
+        const sectorExposure: Record<string, number> = {};
         let totalInvestido = 0;
+        let patrimonioAtual = 0;
 
         const validCategories = ['acoes', 'fiis', 'fundos', 'imoveis', 'etfs', 'etfs_internacional', 'renda_fixa', 'cripto', 'tesouro', 'coe', 'caixa', 'acoes_internacionais', 'bonds'];
 
@@ -134,8 +144,8 @@ export class PortfolioService {
 
             if (!ativos[type]) ativos[type] = [];
 
-            const priceToUse = currentPrices[asset.symbol] || asset.avg_price || 1;
-            const valorAtualizado = asset.quantity * priceToUse;
+            const priceToUse = this.priceFor(asset, currentPrices);
+            const valorAtualizado = this.valueFor(asset, currentPrices);
 
             ativos[type].push({
                 id: asset.id,
@@ -154,24 +164,23 @@ export class PortfolioService {
             });
 
             totais[type] = (totais[type] || 0) + valorAtualizado;
+            const sector = asset.sector || 'Outros';
+            sectorExposure[sector] = (sectorExposure[sector] || 0) + valorAtualizado;
+            patrimonioAtual += valorAtualizado;
             if (type !== 'caixa') {
                 totalInvestido += valorAtualizado;
             }
         }
 
-        const rentabilidade = await this.calculateProfitLoss(userId, currentPrices, portfolio);
-        const sectorExposure = await this.calculateSectorExposure(userId, currentPrices, portfolio);
-        const assetAllocation = await this.calculateAssetAllocation(userId, currentPrices, portfolio);
-
         return {
             ativos,
             totais,
             totalInvestido,
-            patrimonioAtual: rentabilidade.currentValue,
+            patrimonioAtual,
             lucroPrejuizo: 0,
             lucroPrejuizoPercentual: 0,
             allocations: {
-                tipo: assetAllocation,
+                tipo: totais,
                 setor: sectorExposure
             }
         };
@@ -232,23 +241,24 @@ export class PortfolioService {
 
                 if (validAssetCount === 0) return { successful: 0, failed: 0 };
 
-                // 3. Bulk Insert Assets Metadata
-                const assetsPlaceholders = Array.from({ length: validAssetCount }, (_, i) => `($${i * 3 + 1}, $${i * 3 + 2}, $${i * 3 + 3})`).join(', ');
-                const assetsQuery = `
-                    INSERT INTO assets (symbol, name, type) 
-                    VALUES ${assetsPlaceholders}
-                    ON CONFLICT (symbol) DO UPDATE SET type = EXCLUDED.type 
-                    WHERE assets.type = 'outros' OR assets.type IS NULL
-                `;
-                await tx.run(assetsQuery, assetsParams);
-
-                // 4. Bulk Insert Portfolio Positions
-                const portfolioPlaceholders = Array.from({ length: validAssetCount }, (_, i) => `($${i * 9 + 1}, $${i * 9 + 2}, $${i * 9 + 3}, $${i * 9 + 4}, $${i * 9 + 5}, $${i * 9 + 6}, $${i * 9 + 7}, $${i * 9 + 8}, $${i * 9 + 9})`).join(', ');
-                const portfolioQuery = `
-                    INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id)
-                    VALUES ${portfolioPlaceholders}
-                `;
-                await tx.run(portfolioQuery, portfoliosParams);
+                // SQLite installations may limit one statement to 999 bind parameters.
+                // Keep both inserts in this transaction while handling larger portfolios.
+                const batchSize = 100;
+                for (let offset = 0; offset < validAssetCount; offset += batchSize) {
+                    const count = Math.min(batchSize, validAssetCount - offset);
+                    const placeholders = (fields: number) => Array.from({ length: count }, (_, i) =>
+                        `(${Array.from({ length: fields }, (_, j) => `$${i * fields + j + 1}`).join(', ')})`
+                    ).join(', ');
+                    await tx.run(`
+                        INSERT INTO assets (symbol, name, type)
+                        VALUES ${placeholders(3)}
+                        ON CONFLICT (symbol) DO UPDATE SET type = EXCLUDED.type
+                    `, assetsParams.slice(offset * 3, (offset + count) * 3));
+                    await tx.run(`
+                        INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id)
+                        VALUES ${placeholders(9)}
+                    `, portfoliosParams.slice(offset * 9, (offset + count) * 9));
+                }
 
                 logger.info(`[IMPORT] Successfully imported ${validAssetCount} assets for user ${userId} in bulk.`);
                 return { successful: validAssetCount, failed: 0 };

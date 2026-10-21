@@ -4,6 +4,7 @@ import { Briefcase, AlertCircle, RefreshCw } from 'lucide-react';
 import { AssetAllocationChart } from './components/AssetAllocationChart';
 import { PortfolioSummary } from './components/PortfolioSummary';
 import { COLORS } from './utils/dashboardUtils';
+import { assetValue } from './utils/portfolioMath';
 
 export const PublicPortfolio = () => {
     const [data, setData] = useState<any>(null);
@@ -58,16 +59,16 @@ export const PublicPortfolio = () => {
         );
     }
 
-    const { totais, ativos, total_geral, allocations, patrimonioAtual } = data;
-    const totalValue = total_geral || 0;
-    const caixaTotal = totais.caixa || 0;
+    const { totais, ativos, total_geral, allocations } = data;
+    const totalValue = Number(total_geral) || 0;
+    const caixaTotal = Number(totais.caixa) || 0;
 
     // Use backend-calculated allocations if available, otherwise fallback to manual calculation
     const chartData = allocations?.tipo ?
         Object.entries(allocations.tipo).map(([name, value]) => ({ name, value: Number(value) })).filter(item => item.value > 0) :
-        Object.keys(ativos).filter(k => k !== 'caixa' && ativos[k].length > 0).map(categoria => {
+        Object.keys(ativos).filter(k => ativos[k].length > 0).map(categoria => {
             const value = ativos[categoria].reduce((acc: number, asset: any) => {
-                return acc + (asset["Valor Atualizado"] || asset.Quantidade * (asset.precoUnitario || 1));
+                return acc + assetValue(asset);
             }, 0);
             return { name: categoria, value };
         }).filter(item => item.value > 0);
@@ -93,7 +94,7 @@ export const PublicPortfolio = () => {
             <main style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '2rem', maxWidth: '1200px', margin: '0 auto', width: '100%', gap: '2rem' }}>
                 <PortfolioSummary
                     caixaTotal={caixaTotal}
-                    totalValue={patrimonioAtual || totalValue}
+                    totalValue={totalValue}
                     assetCount={assetCount}
                     vertical={false}
                 />

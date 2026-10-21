@@ -71,12 +71,12 @@ describe('parseB3Workbook', () => {
         expect(positions.reduce((sum, asset) => sum + (asset['Valor Atualizado'] || 0), 0)).toBeCloseTo(300, 8);
     });
 
-    it('usa Valor Aplicado no COE e rejeita COE sem avaliação financeira', () => {
+    it('não confunde custo aplicado com valor atualizado do COE', () => {
         const workbook = workbookFromSheets({
             COE: [
-                ['Produto', 'Instituição', 'Quantidade', 'Valor Aplicado'],
-                ['COE SEM VALOR', 'CORRETORA A', 100, '-'],
-                ['COE COM VALOR', 'CORRETORA A', 250, 260]
+                ['Produto', 'Instituição', 'Quantidade', 'Valor Aplicado', 'Valor Atualizado'],
+                ['COE SEM VALOR', 'CORRETORA A', 100, 100, '-'],
+                ['COE COM VALOR', 'CORRETORA A', 250, 250, 260]
             ]
         });
 
@@ -90,6 +90,45 @@ describe('parseB3Workbook', () => {
             precoUnitario: 1,
             'Valor Atualizado': 260
         });
-        expect(result.warnings).toContain('1 posição de COE foi ignorada porque não possui valor atualizado ou aplicado.');
+        expect(result.warnings).toContain('1 posição sem valor atualizado foi ignorada. Confira a aba de origem.');
+    });
+
+    it('reconcilia os valores importados com o total de cada aba', () => {
+        const workbook = workbookFromSheets({
+            ETF: [
+                ['Produto', 'Instituição', 'Quantidade', 'Valor Atualizado'],
+                ['TEST11 - FUNDO DE ÍNDICE', 'CORRETORA A', 2, 20],
+                ['Total'],
+                [null, null, null, 20]
+            ],
+            'Renda Fixa': [
+                ['Produto', 'Quantidade', 'Valor Atualizado CURVA', 'Valor Atualizado MTM'],
+                ['CDB TESTE', 100, '-', 105],
+                ['Total'],
+                [null, null, null, 105]
+            ]
+        });
+
+        const result = parseB3Workbook(workbook);
+        expect(result.sheets.map(sheet => [sheet.importedValue, sheet.sourceTotal])).toEqual([[20, 20], [105, 105]]);
+        expect(result.warnings).toEqual([]);
+    });
+
+    it('sinaliza diferença de total e não inventa valor de renda fixa pela quantidade', () => {
+        const workbook = workbookFromSheets({
+            'Renda Fixa': [
+                ['Produto', 'Quantidade', 'Valor Atualizado CURVA'],
+                ['CDB SEM VALOR', 100, '-'],
+                ['CDB COM VALOR', 50, 55],
+                ['Total'],
+                [null, null, 155]
+            ]
+        });
+
+        const result = parseB3Workbook(workbook);
+        expect(result.assets).toHaveLength(1);
+        expect(result.sheets[0]).toMatchObject({ rows: 2, imported: 1, ignored: 1, importedValue: 55, sourceTotal: 155 });
+        expect(result.warnings).toContain('1 posição sem valor atualizado foi ignorada. Confira a aba de origem.');
+        expect(result.warnings.some(warning => warning.includes('A aba Renda Fixa difere'))).toBe(true);
     });
 });

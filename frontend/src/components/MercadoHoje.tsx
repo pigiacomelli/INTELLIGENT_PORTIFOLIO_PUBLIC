@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { TrendingUp, TrendingDown, RefreshCw, Search, Star, DollarSign, Activity, X, Globe, Zap, BarChart3, Clock, LayoutGrid, List, Newspaper, Info, PieChart, Wallet } from 'lucide-react';
 import TradingViewWidget from './TradingViewWidget';
+import { assetValue } from '../utils/portfolioMath';
 
 
 
@@ -90,8 +91,7 @@ export const MercadoHoje: React.FC<{ userAssets?: Record<string, any[]> }> = ({ 
         Object.entries(userAssets).forEach(([cat, assets]) => {
             if (Array.isArray(assets)) {
                 assets.forEach(a => {
-                    const price = a['Preço Médio'] || a.preco_medio || 0;
-                    const value = a['Valor Atualizado'] || (a.Quantidade * price) || 0;
+                    const value = assetValue(a);
                     const rentability = a['Rentabilidade Percentual'] || 0;
                     const name = a.ticker || a.Produto || a.Nome || 'Variado';
                     if (name !== 'Variado') {

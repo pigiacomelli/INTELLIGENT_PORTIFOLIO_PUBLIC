@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "test": "vitest run src/utils/b3Parser.test.ts",
+    "test": "vitest run src/utils/b3Parser.test.ts src/utils/portfolioMath.test.ts",
     "start": "npm run build && npm run preview",
     "preview": "vite preview"
   },
