@@ -13,6 +13,9 @@ export interface Asset {
     "Instituição"?: string;
     indexador?: string;
     Emissor?: string;
+    setor?: string | null;
+    cotacaoAtualizadaEm?: string | null;
+    cotacaoAutomatica?: boolean;
     vencimento?: string;
     taxa?: string;
     source?: 'manual' | 'b3';

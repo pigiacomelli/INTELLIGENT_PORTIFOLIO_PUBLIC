@@ -32,6 +32,7 @@ import { stripeService } from './services/stripeService.js';
 import { stripeSyncJob } from './services/stripeSyncJob.js';
 import { getDb } from './db.js';
 import { alertService } from './services/alertService.js';
+import { getCdiBenchmark } from './services/cdiBenchmark.js';
 
 // Zod Schemas
 const authSchema = z.object({
@@ -49,6 +50,34 @@ const assetSchema = z.object({
     precoUnitario: z.number().min(0).default(0),
     vencimento: z.string().optional().nullable(),
     taxa: z.string().max(50).optional().nullable()
+});
+
+const analysisTargets = z.object({
+    renda_fixa: z.number().min(0).max(100),
+    acoes_br: z.number().min(0).max(100),
+    exterior: z.number().min(0).max(100),
+    imobiliario: z.number().min(0).max(100),
+    alternativos: z.number().min(0).max(100),
+    caixa: z.number().min(0).max(100)
+}).refine(targets => Math.abs(Object.values(targets).reduce((sum, value) => sum + value, 0) - 100) < 0.01, 'As metas devem somar 100%.');
+
+const analysisSettingsSchema = z.object({
+    targets: analysisTargets.nullable(),
+    assetMetadata: z.record(z.string().max(120), z.object({
+        foreignPercent: z.number().min(0).max(100).optional(),
+        currency: z.enum(['BRL', 'USD', 'EUR', 'OUTRA']).optional(),
+        expenseRatio: z.number().min(0).max(100).optional(),
+        liquidityDays: z.number().int().min(0).max(36500).optional(),
+        issuer: z.string().trim().max(100).optional(),
+        sector: z.string().trim().max(100).optional()
+    }))
+});
+
+const cashFlowSchema = z.object({
+    portfolioId: z.number().int().positive(),
+    date: z.iso.date().refine(date => date <= new Date().toISOString().slice(0, 10), 'A data não pode estar no futuro.'),
+    type: z.enum(['aporte', 'retirada']),
+    amount: z.number().positive().finite()
 });
 
 const tickerSchema = z.string()
@@ -78,7 +107,23 @@ const getDashboardWithCurrentPrices = async (userId: number, portfolioId?: numbe
         currentPrices[symbol] = price.price;
     });
 
-    return portfolioService.getDashboardFormat(userId, currentPrices, portfolioId, symbolsData);
+    const dashboard = await portfolioService.getDashboardFormat(userId, currentPrices, portfolioId, symbolsData);
+    for (const positions of Object.values(dashboard.ativos)) {
+        for (const position of positions) {
+            const quote = batchPrices[position.ticker];
+            position.cotacaoAtualizadaEm = quote?.lastUpdate || null;
+            position.cotacaoAutomatica = Boolean(quote);
+        }
+    }
+    return dashboard;
+};
+
+const getOwnedPortfolioId = async (userId: number, rawId: unknown): Promise<number | null> => {
+    const portfolioId = Number(rawId);
+    if (!Number.isInteger(portfolioId) || portfolioId <= 0) return null;
+    const db = await getDb();
+    const group = await db.get('SELECT id FROM portfolio_groups WHERE id = ? AND user_id = ?', [portfolioId, userId]);
+    return group ? portfolioId : null;
 };
 
 // Rate limiters
@@ -297,11 +342,132 @@ app.get('/api/portfolio', authenticateToken, checkSubscription, async (req, res)
         }
 
         const dashboard = await getDashboardWithCurrentPrices(userId, portfolioId);
+        if (portfolioId && await getOwnedPortfolioId(userId, portfolioId)) {
+            try {
+                const db = await getDb();
+                await db.run(
+                    `INSERT INTO portfolio_analysis_snapshots (user_id, portfolio_id, date, total_value)
+                     VALUES (?, ?, ?, ?)
+                     ON CONFLICT (user_id, portfolio_id, date) DO UPDATE SET total_value = excluded.total_value`,
+                    [userId, portfolioId, new Date().toISOString().slice(0, 10), dashboard.patrimonioAtual]
+                );
+            } catch (snapshotError) {
+                logger.warn('[ANALYSIS] Snapshot unavailable:', snapshotError);
+            }
+        }
         res.json(dashboard);
     } catch (error) {
         logger.error('Portfolio fetch error:', error);
         res.status(500).json({ error: 'Failed to fetch portfolio' });
     }
+});
+
+app.get('/api/portfolio/analysis', authenticateToken, checkSubscription, async (req, res) => {
+    try {
+        const portfolioId = await getOwnedPortfolioId(req.userId!, req.query.portfolioId);
+        if (!portfolioId) return res.status(404).json({ error: 'Carteira não encontrada.' });
+        const db = await getDb();
+        const [settings, snapshots, cashFlows] = await Promise.all([
+            db.get('SELECT targets_json, asset_metadata_json, flows_complete_from FROM portfolio_analysis_settings WHERE user_id = ? AND portfolio_id = ?', [req.userId!, portfolioId]),
+            db.all('SELECT date, total_value AS totalValue FROM portfolio_analysis_snapshots WHERE user_id = ? AND portfolio_id = ? ORDER BY date', [req.userId!, portfolioId]),
+            db.all('SELECT id, date, type, amount FROM portfolio_cash_flows WHERE user_id = ? AND portfolio_id = ? ORDER BY date DESC, id DESC', [req.userId!, portfolioId])
+        ]);
+        const parsedTargets = settings ? analysisTargets.safeParse(JSON.parse(settings.targets_json)) : null;
+        res.json({
+            targets: parsedTargets?.success ? parsedTargets.data : null,
+            assetMetadata: settings ? JSON.parse(settings.asset_metadata_json) : {},
+            flowsCompleteFrom: settings?.flows_complete_from || null,
+            snapshots,
+            cashFlows
+        });
+    } catch (error) {
+        logger.error('[ANALYSIS] Failed to load:', error);
+        res.status(500).json({ error: 'Não foi possível carregar a análise.' });
+    }
+});
+
+app.get('/api/portfolio/analysis/benchmark', authenticateToken, checkSubscription, async (req, res) => {
+    try {
+        const portfolioId = await getOwnedPortfolioId(req.userId!, req.query.portfolioId);
+        if (!portfolioId) return res.status(404).json({ error: 'Carteira não encontrada.' });
+        const from = z.iso.date().parse(req.query.from);
+        const to = z.iso.date().parse(req.query.to);
+        const days = (Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86400000;
+        if (days < 1 || days > 3650 || to > new Date().toISOString().slice(0, 10)) {
+            return res.status(400).json({ error: 'Período inválido.' });
+        }
+        const benchmark = await getCdiBenchmark(from, to);
+        res.json({ name: 'CDI', from, to, ...benchmark });
+    } catch (error) {
+        logger.warn('[ANALYSIS] CDI unavailable:', error);
+        res.status(503).json({ error: 'CDI temporariamente indisponível.' });
+    }
+});
+
+app.put('/api/portfolio/analysis/flows/confirmation', authenticateToken, checkSubscription, async (req, res) => {
+    try {
+        const portfolioId = await getOwnedPortfolioId(req.userId!, req.body.portfolioId);
+        if (!portfolioId) return res.status(404).json({ error: 'Carteira não encontrada.' });
+        const db = await getDb();
+        const first = await db.get('SELECT date FROM portfolio_analysis_snapshots WHERE user_id = ? AND portfolio_id = ? ORDER BY date LIMIT 1', [req.userId!, portfolioId]);
+        if (!first) return res.status(400).json({ error: 'Ainda não há um valor inicial registrado.' });
+        const confirmedFrom = req.body.confirmed === true ? first.date : null;
+        await db.run(
+            `INSERT INTO portfolio_analysis_settings (user_id, portfolio_id, flows_complete_from)
+             VALUES (?, ?, ?)
+             ON CONFLICT (user_id, portfolio_id) DO UPDATE SET flows_complete_from = excluded.flows_complete_from`,
+            [req.userId!, portfolioId, confirmedFrom]
+        );
+        res.json({ flowsCompleteFrom: confirmedFrom });
+    } catch (error) {
+        res.status(400).json({ error: 'Não foi possível confirmar o histórico.' });
+    }
+});
+
+app.put('/api/portfolio/analysis/settings', authenticateToken, checkSubscription, async (req, res) => {
+    try {
+        const portfolioId = await getOwnedPortfolioId(req.userId!, req.body.portfolioId);
+        if (!portfolioId) return res.status(404).json({ error: 'Carteira não encontrada.' });
+        const settings = analysisSettingsSchema.parse(req.body);
+        const db = await getDb();
+        await db.run(
+            `INSERT INTO portfolio_analysis_settings (user_id, portfolio_id, targets_json, asset_metadata_json)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (user_id, portfolio_id) DO UPDATE SET
+                targets_json = excluded.targets_json,
+                asset_metadata_json = excluded.asset_metadata_json,
+                updated_at = CURRENT_TIMESTAMP`,
+            [req.userId!, portfolioId, JSON.stringify(settings.targets), JSON.stringify(settings.assetMetadata)]
+        );
+        res.json(settings);
+    } catch (error: any) {
+        res.status(400).json({ error: error?.issues?.[0]?.message || error.message || 'Dados inválidos.' });
+    }
+});
+
+app.post('/api/portfolio/analysis/flows', authenticateToken, checkSubscription, async (req, res) => {
+    try {
+        const flow = cashFlowSchema.parse(req.body);
+        const portfolioId = await getOwnedPortfolioId(req.userId!, flow.portfolioId);
+        if (!portfolioId) return res.status(404).json({ error: 'Carteira não encontrada.' });
+        const db = await getDb();
+        const result = await db.run(
+            'INSERT INTO portfolio_cash_flows (user_id, portfolio_id, date, type, amount) VALUES (?, ?, ?, ?, ?)',
+            [req.userId!, portfolioId, flow.date, flow.type, flow.amount]
+        );
+        res.status(201).json({ id: result.lastInsertRowid, date: flow.date, type: flow.type, amount: flow.amount });
+    } catch (error: any) {
+        res.status(400).json({ error: error?.issues?.[0]?.message || error.message || 'Dados inválidos.' });
+    }
+});
+
+app.delete('/api/portfolio/analysis/flows/:id', authenticateToken, checkSubscription, async (req, res) => {
+    const portfolioId = await getOwnedPortfolioId(req.userId!, req.query.portfolioId);
+    if (!portfolioId) return res.status(404).json({ error: 'Carteira não encontrada.' });
+    const db = await getDb();
+    const result = await db.run('DELETE FROM portfolio_cash_flows WHERE id = ? AND user_id = ? AND portfolio_id = ?', [req.params.id, req.userId!, portfolioId]);
+    if (!result.changes) return res.status(404).json({ error: 'Movimentação não encontrada.' });
+    res.json({ success: true });
 });
 
 app.post('/api/portfolio/asset', authenticateToken, checkSubscription, async (req, res) => {

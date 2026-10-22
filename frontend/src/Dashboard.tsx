@@ -3,15 +3,9 @@ import type { Asset, Portfolio } from './utils/dashboardUtils';
 import {
     TrendingUp,
     Briefcase,
-    Building2,
-    ShieldCheck,
-    PieChart as PieChartIcon,
-    AlertTriangle,
     Plus,
     X,
-    ArrowUpRight,
     Sparkles,
-    LayoutGrid,
     Upload,
     CheckCircle2,
     Menu,
@@ -19,12 +13,13 @@ import {
 } from 'lucide-react';
 
 import { EmptyPortfolio } from './components/EmptyPortfolio';
-import { PortfolioSummary } from './components/PortfolioSummary';
 import { PortfolioTable } from './components/PortfolioTable';
 import { AssetAllocationChart } from './components/AssetAllocationChart';
+import { PortfolioAnalytics } from './components/PortfolioAnalytics';
 import { HowItWorksModal } from './components/HowItWorksModal';
 import { TABS, B3_INSTITUTIONS, COLORS, CATEGORIES } from './utils/dashboardUtils';
 import { assetValue } from './utils/portfolioMath';
+import { EMPTY_ANALYSIS, type AllocationTargets, type AnalysisData, type AssetMetadata, type CashFlow } from './utils/portfolioAnalysis';
 
 import axios from 'axios';
 import { Sidebar } from './components/Sidebar';
@@ -50,7 +45,9 @@ const Modal = ({ isOpen, onClose, title, children }: { isOpen: boolean, onClose:
 };
 
 const Dashboard = () => {
-    const [activeTab, setActiveTab] = useState('geral');
+    const [activeTab, setActiveTab] = useState('acoes');
+    const [analysisView, setAnalysisView] = useState<'overview' | 'allocation' | 'risks' | 'assets' | 'performance'>('overview');
+    const [analysisData, setAnalysisData] = useState<AnalysisData>(EMPTY_ANALYSIS);
     const [portfolio, setPortfolio] = useState<Portfolio>(portfolioDataInitial as unknown as Portfolio);
     const [isAppLoading, setIsAppLoading] = useState(true);
     const [isModalOpen, setIsModalOpen] = useState(false);
@@ -174,6 +171,13 @@ const Dashboard = () => {
             try {
                 const portRes = await axios.get('/api/portfolio', { params: { portfolioId: selectedPortfolioId } });
                 setPortfolio(portRes.data);
+                try {
+                    const analysisRes = await axios.get('/api/portfolio/analysis', { params: { portfolioId: selectedPortfolioId } });
+                    setAnalysisData(analysisRes.data);
+                } catch (analysisError) {
+                    console.error('Failed to load portfolio analysis', analysisError);
+                    setAnalysisData(EMPTY_ANALYSIS);
+                }
             } catch (error: any) {
                 console.error("Error fetching portfolio:", error);
             } finally {
@@ -297,8 +301,7 @@ const Dashboard = () => {
     const openAddModal = () => {
         setEditingAsset(null);
         setNewAsset(initialAssetState);
-        const category = activeTab === 'geral' || activeTab === 'mercado' ? 'acoes' : activeTab;
-        setSelectedCategory(category);
+        setSelectedCategory(analysisView === 'assets' ? activeTab : 'acoes');
 
         setIsModalOpen(true);
     };
@@ -313,106 +316,34 @@ const Dashboard = () => {
         setIsModalOpen(true);
     };
 
-    const { chartData, totalValue, caixaTotal, assetCount, assets, categoryTotals } = useMemo(() => {
-        const categoryTotals: { [key: string]: number } = {};
-        let investedTotal = 0;
-        let caixaSum = 0;
-        Object.entries(portfolio.ativos).forEach(([cat, catAssets]) => {
-            const catSum = (catAssets || []).reduce((acc: number, a: Asset) => acc + assetValue(a), 0);
-            categoryTotals[cat] = catSum;
-            if (cat === 'caixa') caixaSum += catSum;
-            else investedTotal += catSum;
+    const { totalValue, caixaTotal } = useMemo(() => {
+        let invested = 0;
+        let cash = 0;
+        Object.entries(portfolio.ativos).forEach(([category, positions]) => {
+            const value = (positions || []).reduce((sum, asset) => sum + assetValue(asset), 0);
+            if (category === 'caixa') cash += value;
+            else invested += value;
         });
-
-        const totalPort = investedTotal + caixaSum;
-        const sorted = Object.entries(categoryTotals)
-            .filter(([cat, value]) => value > 0)
-            .map(([name, value]) => ({ name, value, percentage: ((value / (totalPort || 1)) * 100).toFixed(1) }))
-            .sort((a, b) => b.value - a.value);
-
-        const uniqueAssetIdentifiers = new Set<string>();
-        Object.entries(portfolio.ativos).forEach(([category, catAssets]) => {
-            (catAssets || []).forEach(a => {
-                if (!a) return;
-                const ticker = (a.ticker || '').toUpperCase().trim();
-                const name = (a.Nome || a.Produto || a.Emissor || '').toUpperCase().trim();
-                if (ticker || name) {
-                    uniqueAssetIdentifiers.add(`${category}|${ticker || name}`);
-                }
-            });
-        });
-
-        const assetCount = uniqueAssetIdentifiers.size;
-
-        return {
-            chartData: sorted,
-            totalValue: investedTotal,
-            caixaTotal: caixaSum,
-            assetCount,
-            assets: portfolio.ativos,
-            categoryTotals
-        };
+        return { totalValue: invested, caixaTotal: cash };
     }, [portfolio]);
 
-    const stats = useMemo(() => {
-        const all = Object.entries(portfolio.ativos).flatMap(([category, assets]) => (assets || []).map(a => ({ ...a, category })));
-        const groupedByAsset = new Map<string, any>();
-        all.forEach(asset => {
-            const key = `${asset.category}|${asset.ticker}`;
-            const existing = groupedByAsset.get(key);
-            if (!existing) {
-                groupedByAsset.set(key, { ...asset });
-                return;
-            }
-            groupedByAsset.set(key, {
-                ...existing,
-                Quantidade: (existing.Quantidade || 0) + (asset.Quantidade || 0),
-                'Valor Atualizado': assetValue(existing) + assetValue(asset),
-                Instituição: existing.Instituição === asset.Instituição ? existing.Instituição : 'Múltiplas instituições'
-            });
-        });
-        const groupedAssets = [...groupedByAsset.values()];
-        const top5 = [...groupedAssets].sort((a, b) => assetValue(b) - assetValue(a)).slice(0, 5);
+    const saveAnalysisSettings = async (targets: AllocationTargets | null, assetMetadata: AssetMetadata) => {
+        await axios.put('/api/portfolio/analysis/settings', { portfolioId: selectedPortfolioId, targets, assetMetadata });
+        setAnalysisData(current => ({ ...current, targets, assetMetadata }));
+    };
+    const addCashFlow = async (flow: Omit<CashFlow, 'id'>) => {
+        const response = await axios.post('/api/portfolio/analysis/flows', { ...flow, portfolioId: selectedPortfolioId });
+        setAnalysisData(current => ({ ...current, cashFlows: [response.data, ...current.cashFlows].sort((a, b) => b.date.localeCompare(a.date)) }));
+    };
+    const deleteCashFlow = async (id: number) => {
+        await axios.delete(`/api/portfolio/analysis/flows/${id}`, { params: { portfolioId: selectedPortfolioId } });
+        setAnalysisData(current => ({ ...current, cashFlows: current.cashFlows.filter(flow => flow.id !== id) }));
+    };
+    const confirmFlowHistory = async (confirmed: boolean) => {
+        const response = await axios.put('/api/portfolio/analysis/flows/confirmation', { portfolioId: selectedPortfolioId, confirmed });
+        setAnalysisData(current => ({ ...current, flowsCompleteFrom: response.data.flowsCompleteFrom }));
+    };
 
-        const insts: { [key: string]: number } = {};
-        all.forEach(a => { insts[a["Instituição"] || "Outros"] = (insts[a["Instituição"] || "Outros"] || 0) + assetValue(a); });
-        const instData = Object.entries(insts).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
-
-        const getIndexerDistribution = (assetsList: any[]) => {
-            const idxs: { [key: string]: number } = {};
-            assetsList.forEach(a => {
-                const idx = a["indexador"] || "Indeterminado";
-                idxs[idx] = (idxs[idx] || 0) + assetValue(a);
-            });
-            return Object.entries(idxs).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
-        };
-
-        const indexerData = getIndexerDistribution(all.filter(a => ['renda_fixa', 'tesouro', 'coe'].includes(a.category)));
-
-        const rf = categoryTotals['renda_fixa'] || 0;
-        const rfEmissores: { [key: string]: number } = {};
-        (portfolio.ativos['renda_fixa'] || []).forEach(a => {
-            const emissor = a.Emissor || a.Instituição || "Outros";
-            rfEmissores[emissor] = (rfEmissores[emissor] || 0) + assetValue(a);
-        });
-        const rfEmissoresData = Object.entries(rfEmissores).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
-        const fgcWarnings = rfEmissoresData.filter(e => e.value > 250000);
-
-        const totalWithCaixa = totalValue + caixaTotal;
-        const concentrationRisk = groupedAssets.filter(a => (assetValue(a) / (totalWithCaixa || 1)) > 0.15);
-
-        return {
-            top5,
-            instData,
-            indexerData,
-            rendaFixaTotal: rf,
-            rfEmissoresData,
-            fgcWarnings,
-            concentrationRisk
-        };
-    }, [portfolio, totalValue, caixaTotal, categoryTotals]);
-
-    const getLabel = (id: string) => TABS.find(t => t.id === id)?.label || 'Ativos';
     const getTabData = () => {
         // Categories that should show indexer distribution instead of ticker distribution
         if (['renda_fixa', 'tesouro', 'coe'].includes(activeTab)) {
@@ -562,110 +493,48 @@ const Dashboard = () => {
                         </div>
                     ) : (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', maxWidth: '1800px', margin: '0 auto', width: '100%' }}>
-                            {/* Inner Tab Navigation for Carteira */}
-                            <div className="portfolio-tabs-wrap" style={{ display: 'flex', justifyContent: 'center', marginBottom: '1rem' }}>
-                                <nav className="portfolio-tabs" style={{ display: 'flex', gap: '0.5rem', background: 'rgba(30, 41, 59, 0.8)', backdropFilter: 'blur(4px)', padding: '0.5rem', borderRadius: '16px', border: '1px solid var(--glass-border)' }}>
-                                    <button onClick={() => setActiveTab('geral')} className={`tab-btn-pill ${activeTab === 'geral' ? 'active' : ''}`}><LayoutGrid size={16} /> OVERVIEW</button>
-                                    {TABS.map(t => (
-                                        <button key={t.id} onClick={() => setActiveTab(t.id)} className={`tab-btn-pill ${activeTab === t.id ? 'active' : ''}`}><t.icon size={16} /> {t.label.toUpperCase()}</button>
-                                    ))}
-                                </nav>
-                            </div>
+                            <nav className="analysis-nav" aria-label="Análise da carteira">
+                                {([
+                                    ['overview', 'Visão geral'],
+                                    ['allocation', 'Alocação'],
+                                    ['risks', 'Riscos'],
+                                    ['assets', 'Ativos'],
+                                    ['performance', 'Desempenho']
+                                ] as const).map(([view, label]) => (
+                                    <button key={view} type="button" className={analysisView === view ? 'is-active' : ''} aria-current={analysisView === view ? 'page' : undefined} onClick={() => setAnalysisView(view)}>{label}</button>
+                                ))}
+                            </nav>
 
-                            {activeTab === 'geral' ? (
-                                <>
-                                    {totalValue === 0 && caixaTotal === 0 ? (
-                                        <EmptyPortfolio onAddAsset={openAddModal} onImport={() => setIsImportModalOpen(true)} />
-                                    ) : (
-                                        <>
-                                            <div className="portfolio-summary-wrap">
-                                                <PortfolioSummary caixaTotal={caixaTotal} totalValue={totalValue} assetCount={assetCount} vertical={false} />
-                                            </div>
-
-                                            {stats.concentrationRisk.length > 0 && (
-                                                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 520px)', gap: '1.5rem' }}>
-                                                    <div className="glass-card" style={{ padding: '1.5rem', borderRadius: '20px', background: 'rgba(245, 158, 11, 0.05)', border: '1px solid rgba(245, 158, 11, 0.2)', display: 'flex', gap: '15px', alignItems: 'center' }}>
-                                                        <AlertTriangle size={32} color="var(--accent-amber)" />
-                                                        <div>
-                                                            <span style={{ color: 'var(--accent-amber)', fontSize: '0.75rem', fontWeight: 800, textTransform: 'uppercase' }}>Alerta de Concentração</span>
-                                                            <p style={{ margin: '2px 0 0', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                                                                {stats.concentrationRisk.length} ativos superam 15% da carteira.
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            )}
-                                            <div className="dashboard-chart-grid">
-                                                <AssetAllocationChart title="Alocação por Classe" icon={<PieChartIcon size={24} color="var(--accent-blue)" />} data={chartData} total={totalValue + caixaTotal} showLegend={true} colors={COLORS} formatLabel={(n: string) => n.replace(/_/g, ' ').toUpperCase()} height="400px" innerRadius={80} outerRadius={110} />
-                                                <AssetAllocationChart title="Por instituição" icon={<Building2 size={24} color="#6366f1" />} data={stats.instData} total={totalValue + caixaTotal} showLegend={true} colors={[...COLORS].slice(2).concat(COLORS.slice(0, 2))} height="400px" innerRadius={80} outerRadius={110} />
-                                            </div>
-
-                                            <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '2rem' }}>
-                                                <div className="glass-card" style={{ padding: '2rem', borderRadius: '24px' }}>
-                                                    <h3 style={{ fontSize: '1.2rem', fontWeight: 800, marginBottom: '2rem', display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                                        <div style={{ background: 'rgba(245, 158, 11, 0.1)', padding: '6px', borderRadius: '10px' }}>
-                                                            <ArrowUpRight size={22} color="var(--accent-amber)" />
-                                                        </div>
-                                                        Maiores Alocações
-                                                    </h3>
-                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.2rem' }}>
-                                                        {stats.top5.map((asset, idx) => (
-                                                            <div key={idx} className="hover-scale top-allocation-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1.25rem', background: 'rgba(255,255,255,0.02)', borderRadius: '20px', border: '1px solid var(--glass-border)', cursor: 'default' }}>
-                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '18px' }}>
-                                                                    <div style={{
-                                                                        width: '44px', height: '44px', borderRadius: '14px',
-                                                                        background: `linear-gradient(135deg, ${COLORS[idx % COLORS.length]}20 0%, ${COLORS[idx % COLORS.length]}05 100%)`,
-                                                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                                        fontWeight: 900, color: COLORS[idx % COLORS.length],
-                                                                        border: `1px solid ${COLORS[idx % COLORS.length]}30`,
-                                                                        fontSize: '1.1rem'
-                                                                    }}>
-                                                                        {idx + 1}
-                                                                    </div>
-                                                                    <div>
-                                                                        <span style={{ fontWeight: 900, fontSize: '1.15rem', display: 'block', color: 'var(--text-main)', letterSpacing: '-0.2px' }}>{asset.ticker}</span>
-                                                                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.5px' }}>{asset.Instituição || asset.category.replace('_', ' ')}</span>
-                                                                    </div>
-                                                                </div>
-                                                                <div className="top-allocation-row__value" style={{ textAlign: 'right' }}>
-                                                                    <span style={{ fontWeight: 900, fontSize: 'clamp(0.95rem, 1.6vw, 1.1rem)', display: 'block', color: 'var(--text-main)' }}>R$ {(asset["Valor Atualizado"] || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                                                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px' }}>
-                                                                        <div style={{ width: '40px', height: '4px', background: 'rgba(255,255,255,0.05)', borderRadius: '10px', overflow: 'hidden' }}>
-                                                                            <div style={{ width: `${((asset["Valor Atualizado"] || 0) / (totalValue + caixaTotal || 1)) * 100}%`, height: '100%', background: COLORS[idx % COLORS.length] }}></div>
-                                                                        </div>
-                                                                        <span style={{ color: COLORS[idx % COLORS.length], fontWeight: 800, fontSize: '0.8rem' }}>{(((asset["Valor Atualizado"] || 0) / (totalValue + caixaTotal || 1)) * 100).toFixed(1)}%</span>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </>
-                                    )}
-                                </>
-                            ) : (
-                                <>
-                                    <div className="category-summary" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', background: 'rgba(30, 41, 59, 0.4)', padding: '2.5rem', borderRadius: '24px', border: '1px solid var(--glass-border)' }}>
-                                        <div><h2 style={{ fontSize: '2.5rem', fontWeight: 950, margin: 0, color: 'var(--accent-blue)', letterSpacing: '-1px' }}>{getLabel(activeTab)}</h2><p style={{ color: 'var(--text-muted)', fontSize: '1.1rem', marginTop: '0.5rem' }}>Análise detalhada de seus ativos em {getLabel(activeTab)}</p></div>
-                                        <div style={{ textAlign: 'right' }}>
-                                            <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 800, textTransform: 'uppercase', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px' }}><TrendingUp size={14} color="var(--accent-emerald)" /> Subtotal</p>
-                                            <p className="category-summary__value" style={{ fontSize: 'clamp(1.75rem, 4vw, 2.8rem)', fontWeight: 950, color: 'var(--accent-blue)' }}>R$ {(portfolio.totais[activeTab] || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                                        </div>
+                            {totalValue === 0 && caixaTotal === 0 ? (
+                                <EmptyPortfolio onAddAsset={openAddModal} onImport={() => setIsImportModalOpen(true)} />
+                            ) : analysisView === 'assets' ? (
+                                <div className="analysis-page">
+                                    <div className="analysis-title-row">
+                                        <div><h2>Ativos</h2><p>Posições e detalhes de cada classe.</p></div>
+                                        <label className="analysis-category-select">Classe
+                                            <select value={activeTab} onChange={event => setActiveTab(event.target.value)}>
+                                                {TABS.map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
+                                            </select>
+                                        </label>
                                     </div>
-
-                                    <div className={`category-chart-grid${activeTab === 'renda_fixa' ? ' is-split' : ''}`}>
-                                        <AssetAllocationChart title={activeTab === 'renda_fixa' ? "Alocação por Indexador" : `Distribuição de ${getLabel(activeTab)}`} data={getTabData()} total={portfolio.totais[activeTab] || 0} showLegend={true} colors={COLORS} height="400px" innerRadius={80} outerRadius={120} />
-                                        {activeTab === 'renda_fixa' && (
-                                            <div className="glass-card issuer-chart-card">
-                                                <h3 style={{ fontSize: '1.2rem', fontWeight: 800, marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '10px' }}><ShieldCheck size={24} color="var(--accent-amber)" /> Alocação por Emissor (Risco FGC)</h3>
-                                                <AssetAllocationChart title="" data={stats.rfEmissoresData} total={stats.rendaFixaTotal || 1} showLegend={true} colors={[...COLORS].reverse()} height="350px" innerRadius={80} outerRadius={110} />
-                                            </div>
-                                        )}
+                                    <div className="analysis-kpis analysis-kpis--compact">
+                                        <div><span>Subtotal de {TABS.find(tab => tab.id === activeTab)?.label}</span><strong>{(portfolio.totais[activeTab] || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</strong></div>
+                                        <div><span>Posições</span><strong>{(portfolio.ativos[activeTab] || []).length}</strong></div>
                                     </div>
-
+                                    {getTabData().length > 0 && <AssetAllocationChart title={['renda_fixa', 'tesouro', 'coe'].includes(activeTab) ? 'Por indexador' : 'Por ativo'} data={getTabData()} total={portfolio.totais[activeTab] || 0} showLegend={true} colors={COLORS} height="350px" innerRadius={80} outerRadius={110} />}
                                     <PortfolioTable assets={portfolio.ativos[activeTab] || []} activeTab={activeTab} onEdit={openEditModal} onDelete={handleDelete} onAddAsset={openAddModal} />
-                                </>
+                                </div>
+                            ) : (
+                                <PortfolioAnalytics
+                                    view={analysisView}
+                                    portfolio={portfolio}
+                                    analysis={analysisData}
+                                    portfolioId={selectedPortfolioId}
+                                    onSaveSettings={saveAnalysisSettings}
+                                    onAddFlow={addCashFlow}
+                                    onDeleteFlow={deleteCashFlow}
+                                    onConfirmFlowHistory={confirmFlowHistory}
+                                />
                             )}
                         </div>
                     )}
@@ -673,7 +542,7 @@ const Dashboard = () => {
             </div >
 
             {/* Float Elements & Modals */}
-            < button onClick={() => { if (!showAIChat) setChatOpened(true); setShowAIChat(!showAIChat); }} style={{ position: 'fixed', bottom: '2.5rem', right: '3rem', width: '64px', height: '64px', borderRadius: '20px', background: 'var(--accent-blue)', border: 'none', color: 'white', display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', zIndex: 1000, transition: 'all 0.3s', transform: showAIChat ? 'rotate(45deg)' : 'none', boxShadow: '0 8px 30px rgba(56, 189, 248, 0.4)' }}> {showAIChat ? <X size={28} /> : <Sparkles size={28} />}</button >
+            < button aria-label={showAIChat ? 'Fechar consultor IA' : 'Abrir consultor IA'} onClick={() => { if (!showAIChat) setChatOpened(true); setShowAIChat(!showAIChat); }} style={{ position: 'fixed', bottom: '1rem', right: '1rem', width: '52px', height: '52px', borderRadius: '16px', background: 'var(--accent-blue)', border: 'none', color: 'white', display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', zIndex: 1000, transition: 'all 0.3s', transform: showAIChat ? 'rotate(45deg)' : 'none', boxShadow: '0 8px 30px rgba(56, 189, 248, 0.4)' }}> {showAIChat ? <X size={28} /> : <Sparkles size={28} />}</button >
 
             <div style={{ position: 'fixed', top: '2rem', right: showAIChat ? '3rem' : '-500px', bottom: '2.5rem', width: '450px', background: 'var(--bg-panel)', border: '1px solid var(--glass-border)', borderRadius: '24px', boxShadow: '0 20px 50px rgba(0, 0, 0, 0.6)', zIndex: 1001, display: 'flex', flexDirection: 'column', transition: 'all 0.5s cubic-bezier(0.4, 0, 0.2, 1)', opacity: showAIChat ? 1 : 0, overflow: 'hidden' }}>
                 <div style={{ padding: '2rem', background: 'rgba(30, 41, 59, 0.5)', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

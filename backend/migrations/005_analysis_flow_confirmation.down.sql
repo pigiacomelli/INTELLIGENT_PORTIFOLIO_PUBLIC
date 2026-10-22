@@ -1,0 +1,1 @@
+-- SQLite does not support dropping this column consistently across versions.

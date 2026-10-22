@@ -156,6 +156,7 @@ export class PortfolioService {
                 "Valor Atualizado": valorAtualizado,
                 Instituição: asset.instituicao,
                 Emissor: asset.emissor,
+                setor: asset.sector || null,
                 indexador: asset.indexador,
                 category: type,
                 source: asset.source || 'manual',
