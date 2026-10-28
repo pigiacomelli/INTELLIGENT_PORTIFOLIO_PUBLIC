@@ -6,6 +6,7 @@ export interface PortfolioAsset {
     symbol: string;
     quantity: number;
     avg_price: number;
+    cost_confirmed?: number;
     current_price?: number;
     name?: string;
     type?: string;
@@ -115,12 +116,21 @@ export class PortfolioService {
     }
 
     async calculateProfitLoss(userId: number = 1, currentPrices: Record<string, number> = {}, portfolio?: PortfolioAsset[], portfolioId?: number) {
-        const currentValue = await this.calculatePortfolioValue(userId, currentPrices, portfolio, portfolioId);
+        const assets = portfolio || await this.getUserPortfolio(userId, portfolioId);
+        const currentValue = await this.calculatePortfolioValue(userId, currentPrices, assets, portfolioId);
+        let totalInvested = 0;
+        let confirmedCurrentValue = 0;
+        for (const asset of assets) {
+            if (asset.type === 'caixa' || !asset.cost_confirmed) continue;
+            totalInvested += asset.quantity * asset.avg_price;
+            confirmedCurrentValue += this.valueFor(asset, currentPrices);
+        }
+        const profitLoss = confirmedCurrentValue - totalInvested;
         return {
-            totalInvested: 0,
+            totalInvested,
             currentValue,
-            profitLoss: 0,
-            profitLossPercentage: 0
+            profitLoss,
+            profitLossPercentage: totalInvested > 0 ? profitLoss / totalInvested * 100 : 0
         };
     }
 
@@ -133,6 +143,8 @@ export class PortfolioService {
         const sectorExposure: Record<string, number> = {};
         let totalInvestido = 0;
         let patrimonioAtual = 0;
+        let confirmedCost = 0;
+        let confirmedCurrentValue = 0;
 
         const validCategories = ['acoes', 'fiis', 'fundos', 'imoveis', 'etfs', 'etfs_internacional', 'renda_fixa', 'cripto', 'tesouro', 'coe', 'caixa', 'acoes_internacionais', 'bonds'];
 
@@ -146,6 +158,8 @@ export class PortfolioService {
 
             const priceToUse = this.priceFor(asset, currentPrices);
             const valorAtualizado = this.valueFor(asset, currentPrices);
+            const cost = asset.quantity * asset.avg_price;
+            const hasCostBasis = Boolean(asset.cost_confirmed);
 
             ativos[type].push({
                 id: asset.id,
@@ -153,6 +167,9 @@ export class PortfolioService {
                 Quantidade: asset.quantity,
                 precoUnitario: asset.avg_price,
                 precoAtual: priceToUse,
+                costConfirmed: hasCostBasis,
+                lucroPrejuizo: type === 'caixa' || !hasCostBasis ? undefined : valorAtualizado - cost,
+                lucroPrejuizoPercentual: type === 'caixa' || !hasCostBasis || cost <= 0 ? undefined : (valorAtualizado - cost) / cost * 100,
                 "Valor Atualizado": valorAtualizado,
                 Instituição: asset.instituicao,
                 Emissor: asset.emissor,
@@ -170,6 +187,10 @@ export class PortfolioService {
             patrimonioAtual += valorAtualizado;
             if (type !== 'caixa') {
                 totalInvestido += valorAtualizado;
+                if (hasCostBasis) {
+                    confirmedCost += cost;
+                    confirmedCurrentValue += valorAtualizado;
+                }
             }
         }
 
@@ -178,8 +199,8 @@ export class PortfolioService {
             totais,
             totalInvestido,
             patrimonioAtual,
-            lucroPrejuizo: 0,
-            lucroPrejuizoPercentual: 0,
+            lucroPrejuizo: confirmedCurrentValue - confirmedCost,
+            lucroPrejuizoPercentual: confirmedCost > 0 ? (confirmedCurrentValue - confirmedCost) / confirmedCost * 100 : 0,
             allocations: {
                 tipo: totais,
                 setor: sectorExposure
@@ -205,6 +226,8 @@ export class PortfolioService {
 
         try {
             return await db.transaction(async (tx) => {
+                const confirmedRows = await tx.all("SELECT symbol, instituicao, avg_price FROM portfolios WHERE user_id = ? AND portfolio_id = ? AND source = 'b3' AND cost_confirmed = 1", [userId, targetPortfolioId]);
+                const confirmedPrices = new Map<string, number>(confirmedRows.map(row => [`${row.symbol}|${row.instituicao || ''}`, row.avg_price]));
                 // 1. Clear existing B3 data for this user to ensure we only have the latest import
                 // but KEEP manually added assets.
                 await tx.run("DELETE FROM portfolios WHERE user_id = ? AND portfolio_id = ? AND source = 'b3'", [userId, targetPortfolioId]);
@@ -229,13 +252,15 @@ export class PortfolioService {
                     const emissor = asset.Emissor ? String(asset.Emissor).trim().substring(0, 100) : null;
                     const indexador = asset.indexador ? String(asset.indexador).trim().substring(0, 50) : null;
                     const quantity = Math.max(0, Number(asset.Quantidade) || 0);
-                    const avgPrice = Math.max(0, Number(asset.precoUnitario) || 0);
+                    const confirmedPrice = confirmedPrices.get(`${symbol}|${instituicao || ''}`);
+                    const avgPrice = confirmedPrice ?? Math.max(0, Number(asset.precoUnitario) || 0);
 
                     // For assets table (bulk update metadata)
                     assetsParams.push(symbol, symbol, category);
 
                     // For portfolios table (bulk insert positions)
-                    portfoliosParams.push(userId, symbol, quantity, avgPrice, instituicao, indexador, emissor, 'b3', targetPortfolioId);
+                    const valueBased = ['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(category);
+                    portfoliosParams.push(userId, symbol, quantity, avgPrice, instituicao, indexador, emissor, 'b3', targetPortfolioId, confirmedPrice !== undefined || valueBased ? 1 : 0);
 
                     validAssetCount++;
                 }
@@ -244,7 +269,7 @@ export class PortfolioService {
 
                 // SQLite installations may limit one statement to 999 bind parameters.
                 // Keep both inserts in this transaction while handling larger portfolios.
-                const batchSize = 100;
+                const batchSize = 90;
                 for (let offset = 0; offset < validAssetCount; offset += batchSize) {
                     const count = Math.min(batchSize, validAssetCount - offset);
                     const placeholders = (fields: number) => Array.from({ length: count }, (_, i) =>
@@ -256,9 +281,9 @@ export class PortfolioService {
                         ON CONFLICT (symbol) DO UPDATE SET type = EXCLUDED.type
                     `, assetsParams.slice(offset * 3, (offset + count) * 3));
                     await tx.run(`
-                        INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id)
-                        VALUES ${placeholders(9)}
-                    `, portfoliosParams.slice(offset * 9, (offset + count) * 9));
+                        INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id, cost_confirmed)
+                        VALUES ${placeholders(10)}
+                    `, portfoliosParams.slice(offset * 10, (offset + count) * 10));
                 }
 
                 logger.info(`[IMPORT] Successfully imported ${validAssetCount} assets for user ${userId} in bulk.`);

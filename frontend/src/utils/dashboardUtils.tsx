@@ -19,6 +19,7 @@ export interface Asset {
     vencimento?: string;
     taxa?: string;
     source?: 'manual' | 'b3';
+    costConfirmed?: boolean;
     [key: string]: any;
 }
 
@@ -33,6 +34,28 @@ export interface Portfolio {
         tipo: Record<string, number>;
         setor: Record<string, number>;
     }
+}
+
+export interface ClosedOperation {
+    id: number;
+    portfolioId: number | null;
+    symbol: string;
+    category: string;
+    institution: string | null;
+    quantity: number;
+    averagePrice: number;
+    salePrice: number;
+    fees: number;
+    closedAt: string;
+    profit: number;
+    returnPercent: number;
+}
+
+export interface Dividend {
+    id: number;
+    symbol: string;
+    amount: number;
+    receivedAt: string;
 }
 
 import { TrendingUp, Building2, ShieldCheck, Briefcase, Bitcoin, Globe2, Landmark, Wallet, Globe, BarChart2, House, CircleDollarSign } from 'lucide-react';

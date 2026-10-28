@@ -10,9 +10,10 @@ interface PortfolioTableProps {
     onEdit: (category: string, index: number, asset: Asset) => void;
     onDelete: (category: string, index: number) => void;
     onAddAsset: () => void;
+    onCloseAsset: (asset: Asset) => void;
 }
 
-export const PortfolioTable: React.FC<PortfolioTableProps> = ({ assets, activeTab, onEdit, onDelete, onAddAsset }) => {
+export const PortfolioTable: React.FC<PortfolioTableProps> = ({ assets, activeTab, onEdit, onDelete, onAddAsset, onCloseAsset }) => {
     const catTotal = assets.reduce((acc, curr) => acc + assetValue(curr), 0);
     const sortedAssets = [...assets].map((a, i) => ({ ...a, _originalIndex: i })).sort((a, b) => assetValue(b) - assetValue(a));
     const valueBasedCategory = ['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(activeTab);
@@ -136,9 +137,10 @@ export const PortfolioTable: React.FC<PortfolioTableProps> = ({ assets, activeTa
                                     {valueBasedCategory ? <span style={{ color: 'var(--text-muted)' }}>—</span> : (
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                                             <span>{asset.Quantidade.toLocaleString('pt-BR')} <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>UN</span></span>
-                                            <small style={{ color: 'var(--text-muted)', fontSize: '0.72rem', fontWeight: 700 }}>
-                                                {(asset.precoAtual || asset.precoUnitario || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })} por unidade
+                                            <small style={{ color: asset.costConfirmed ? 'var(--text-muted)' : 'var(--accent-amber)', fontSize: '0.72rem', fontWeight: 700 }}>
+                                                {asset.costConfirmed ? `Preço médio: ${(asset.precoUnitario || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Preço médio por confirmar'}
                                             </small>
+                                            <small style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>Atual: {(asset.precoAtual || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</small>
                                         </div>
                                     )}
                                 </td>
@@ -173,6 +175,12 @@ export const PortfolioTable: React.FC<PortfolioTableProps> = ({ assets, activeTa
                                 </td>
                                 <td style={{ padding: '1.5rem 2.5rem', textAlign: 'right', borderBottom: idx === sortedAssets.length - 1 ? 'none' : '1px solid rgba(255,255,255,0.03)' }}>
                                     <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                                        {!valueBasedCategory && <button
+                                            onClick={() => onCloseAsset(asset)}
+                                            disabled={!asset.costConfirmed}
+                                            style={{ background: 'rgba(52, 211, 153, 0.1)', border: '1px solid rgba(52, 211, 153, 0.3)', color: 'var(--accent-emerald)', padding: '0.7rem', borderRadius: '12px', cursor: asset.costConfirmed ? 'pointer' : 'not-allowed', whiteSpace: 'nowrap', opacity: asset.costConfirmed ? 1 : 0.55 }}
+                                            title={asset.costConfirmed ? 'Fechar operação e guardar o resultado' : 'Edite e confirme o preço médio antes de fechar'}
+                                        >Fechar operação</button>}
                                         <button
                                             onClick={() => onEdit(activeTab, asset._originalIndex, asset)}
                                             style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid var(--glass-border)', color: 'var(--text-secondary)', padding: '0.7rem', borderRadius: '12px', cursor: 'pointer', transition: 'all 0.2s' }}

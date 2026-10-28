@@ -22,6 +22,8 @@ app.set('trust proxy', 1);
 // Service imports
 import { MarketDataService } from './services/marketDataService.js';
 import { PortfolioService } from './services/portfolioService.js';
+import { ClosedOperationsService } from './services/closedOperationsService.js';
+import { DividendService } from './services/dividendService.js';
 import { AIService } from './services/aiService.js';
 import { AuthService } from './services/authService.js';
 import { authenticateToken } from './middleware/authMiddleware.js';
@@ -48,8 +50,21 @@ const assetSchema = z.object({
     indexador: z.string().max(50).optional().nullable(),
     Quantidade: z.number().min(0).default(0),
     precoUnitario: z.number().min(0).default(0),
+    confirmAveragePrice: z.boolean().optional(),
     vencimento: z.string().optional().nullable(),
     taxa: z.string().max(50).optional().nullable()
+});
+
+const closeOperationSchema = z.object({
+    salePrice: z.number().finite().positive(),
+    fees: z.number().finite().nonnegative().default(0),
+    closedAt: z.iso.date()
+});
+
+const dividendSchema = z.object({
+    symbol: z.string().trim().min(1).max(80).transform(value => value.toUpperCase()),
+    amount: z.number().finite().positive(),
+    receivedAt: z.iso.date()
 });
 
 const analysisTargets = z.object({
@@ -88,6 +103,8 @@ const tickerSchema = z.string()
 
 const marketDataService = new MarketDataService();
 const portfolioService = new PortfolioService();
+const closedOperationsService = new ClosedOperationsService();
+const dividendService = new DividendService();
 const aiService = new AIService();
 const authService = new AuthService();
 const priceUpdateService = new PriceUpdateService();
@@ -362,6 +379,62 @@ app.get('/api/portfolio', authenticateToken, checkSubscription, async (req, res)
     }
 });
 
+app.get('/api/portfolio/results', authenticateToken, checkSubscription, async (req, res) => {
+    try {
+        res.json(await closedOperationsService.list(req.userId!));
+    } catch (error) {
+        logger.error('Failed to fetch closed operations:', error);
+        res.status(500).json({ error: 'Não foi possível carregar os resultados.' });
+    }
+});
+
+app.post('/api/portfolio/asset/:id/close', authenticateToken, checkSubscription, async (req, res) => {
+    const parsed = closeOperationSchema.safeParse(req.body);
+    const assetId = Number(req.params.id);
+    if (!parsed.success || !Number.isSafeInteger(assetId) || assetId <= 0) {
+        return res.status(400).json({ error: 'Informe preço de venda, custos e data válidos.' });
+    }
+    try {
+        const result = await closedOperationsService.close(req.userId!, assetId, parsed.data.salePrice, parsed.data.fees, parsed.data.closedAt);
+        res.json({ success: true, ...result });
+    } catch (error: any) {
+        res.status(400).json({ error: error?.message || 'Não foi possível fechar a operação.' });
+    }
+});
+
+app.get('/api/portfolio/dividends', authenticateToken, checkSubscription, async (req, res) => {
+    try {
+        res.json(await dividendService.list(req.userId!));
+    } catch (error) {
+        logger.error('Failed to fetch dividends:', error);
+        res.status(500).json({ error: 'Não foi possível carregar os dividendos.' });
+    }
+});
+
+app.post('/api/portfolio/dividends', authenticateToken, checkSubscription, async (req, res) => {
+    const parsed = dividendSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Informe ativo, valor e data válidos.' });
+    try {
+        res.status(201).json(await dividendService.create(req.userId!, parsed.data.symbol, parsed.data.amount, parsed.data.receivedAt));
+    } catch (error) {
+        logger.error('Failed to save dividend:', error);
+        res.status(500).json({ error: 'Não foi possível guardar o dividendo.' });
+    }
+});
+
+app.delete('/api/portfolio/dividends/:id', authenticateToken, checkSubscription, async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'Dividendo inválido.' });
+    try {
+        const deleted = await dividendService.remove(req.userId!, id);
+        if (!deleted) return res.status(404).json({ error: 'Dividendo não encontrado.' });
+        res.json({ success: true });
+    } catch (error) {
+        logger.error('Failed to delete dividend:', error);
+        res.status(500).json({ error: 'Não foi possível excluir o dividendo.' });
+    }
+});
+
 app.get('/api/portfolio/analysis', authenticateToken, checkSubscription, async (req, res) => {
     try {
         const portfolioId = await getOwnedPortfolioId(req.userId!, req.query.portfolioId);
@@ -490,8 +563,8 @@ app.post('/api/portfolio/asset', authenticateToken, checkSubscription, async (re
         if (!targetId) return res.status(400).json({ error: 'Carteira não encontrada.' });
 
         await db.run(
-            `INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id, vencimento, taxa) 
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id, vencimento, taxa, cost_confirmed)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 userId,
                 assetData.ticker.toUpperCase(),
@@ -503,7 +576,8 @@ app.post('/api/portfolio/asset', authenticateToken, checkSubscription, async (re
                 'manual',
                 targetId,
                 assetData.vencimento || null,
-                assetData.taxa || null
+                assetData.taxa || null,
+                1
             ]
         );
 
@@ -535,7 +609,7 @@ app.put('/api/portfolio/asset/:id', authenticateToken, checkSubscription, async 
 
         await db.run(
             `UPDATE portfolios 
-             SET symbol = ?, quantity = ?, avg_price = ?, instituicao = ?, indexador = ?, emissor = ?, vencimento = ?, taxa = ?
+             SET symbol = ?, quantity = ?, avg_price = ?, instituicao = ?, indexador = ?, emissor = ?, vencimento = ?, taxa = ?, cost_confirmed = ?
              WHERE id = ? AND user_id = ?`,
             [
                 assetData.ticker.toUpperCase(),
@@ -546,6 +620,7 @@ app.put('/api/portfolio/asset/:id', authenticateToken, checkSubscription, async 
                 assetData.Emissor,
                 assetData.vencimento || null,
                 assetData.taxa || null,
+                ['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(assetData.category) || assetData.confirmAveragePrice ? 1 : 0,
                 req.params.id,
                 req.userId!
             ]

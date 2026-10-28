@@ -22,6 +22,7 @@ describe('PortfolioService current value calculation', () => {
             symbol: 'TEST11.SA',
             quantity: 12,
             avg_price: 8.5,
+            cost_confirmed: 1,
             type: 'etfs',
             source: 'b3'
         }]);
@@ -68,7 +69,7 @@ describe('PortfolioService current value calculation', () => {
 
     it('saves large B3 imports in transaction-safe batches and refreshes asset category', async () => {
         const service = new PortfolioService();
-        dbMocks.transaction.mockImplementation(async callback => callback({ run: dbMocks.run }));
+        dbMocks.transaction.mockImplementation(async callback => callback({ run: dbMocks.run, all: vi.fn().mockResolvedValue([]) }));
         const positions = Array.from({ length: 120 }, (_, index) => ({
             ticker: `TEST${index}`,
             category: 'etfs',
@@ -85,7 +86,7 @@ describe('PortfolioService current value calculation', () => {
         expect(dbMocks.transaction).toHaveBeenCalledTimes(1);
         expect(assetInserts).toHaveLength(2);
         expect(positionInserts).toHaveLength(2);
-        expect(positionInserts.map(([, params]) => params.length)).toEqual([900, 180]);
+        expect(positionInserts.map(([, params]) => params.length)).toEqual([900, 300]);
         expect(assetInserts[0][0]).toContain('DO UPDATE SET type = EXCLUDED.type');
     });
 });

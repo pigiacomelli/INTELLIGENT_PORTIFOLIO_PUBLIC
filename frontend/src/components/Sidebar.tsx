@@ -1,5 +1,5 @@
 import React from 'react';
-import { HardDrive, LineChart, Rocket, Wallet } from 'lucide-react';
+import { CircleDollarSign, HardDrive, LineChart, Rocket, Wallet } from 'lucide-react';
 
 interface SidebarProps {
     currentView: string;
@@ -16,6 +16,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
     const menuItems = [
         { id: 'carteira', label: 'Minha Carteira', icon: Wallet, accent: 'var(--accent-blue)' },
+        { id: 'resultados', label: 'Resultados', icon: CircleDollarSign, accent: 'var(--accent-emerald)' },
         { id: 'mercado', label: 'Mercado', icon: LineChart, accent: 'var(--accent-emerald)' },
     ];
 

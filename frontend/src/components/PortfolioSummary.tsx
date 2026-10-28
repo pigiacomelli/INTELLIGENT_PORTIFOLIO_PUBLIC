@@ -113,7 +113,7 @@ export const PortfolioSummary: React.FC<PortfolioSummaryProps> = ({ caixaTotal, 
                     <div className="portfolio-summary__result" style={{ borderLeft: '1px solid var(--glass-border)', paddingLeft: '3rem', display: 'flex', flexDirection: 'column', justifyContent: 'center', minWidth: '260px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '0.8rem' }}>
                             <Icon size={18} color={plColor} />
-                            <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1.5px' }}>Resultado Consolidado</span>
+                            <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1.5px' }}>Resultado em aberto · custos confirmados</span>
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '20px', flexWrap: 'wrap' }}>
                             <p style={{ margin: '0', fontSize: 'clamp(1.55rem, 3vw, 2.2rem)', fontWeight: 900, color: plColor, letterSpacing: '-1px', overflowWrap: 'anywhere' }}>

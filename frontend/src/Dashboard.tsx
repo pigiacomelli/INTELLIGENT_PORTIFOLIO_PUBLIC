@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import type { Asset, Portfolio } from './utils/dashboardUtils';
+import type { Asset, Portfolio, ClosedOperation } from './utils/dashboardUtils';
 import {
     TrendingUp,
     Briefcase,
@@ -16,6 +16,7 @@ import { EmptyPortfolio } from './components/EmptyPortfolio';
 import { PortfolioTable } from './components/PortfolioTable';
 import { AssetAllocationChart } from './components/AssetAllocationChart';
 import { PortfolioAnalytics } from './components/PortfolioAnalytics';
+import { ResultsView } from './components/ResultsView';
 import { HowItWorksModal } from './components/HowItWorksModal';
 import { TABS, B3_INSTITUTIONS, COLORS, CATEGORIES } from './utils/dashboardUtils';
 import { assetValue } from './utils/portfolioMath';
@@ -60,6 +61,16 @@ const Dashboard = () => {
     const [sidebarView, setSidebarView] = useState('carteira');
     const [isSidebarOpen, setIsSidebarOpen] = useState(() => window.innerWidth > 900);
     const [notice, setNotice] = useState<string | null>(null);
+    const [closedOperations, setClosedOperations] = useState<ClosedOperation[]>([]);
+    const [resultsLoading, setResultsLoading] = useState(false);
+    const [closingAsset, setClosingAsset] = useState<Asset | null>(null);
+    const [closePrice, setClosePrice] = useState(0);
+    const [closeFees, setCloseFees] = useState(0);
+    const [closeDate, setCloseDate] = useState(() => {
+        const now = new Date();
+        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    });
+    const [closeError, setCloseError] = useState('');
 
     useEffect(() => {
         if (!localStorage.getItem('hasSeenTutorial')) {
@@ -86,6 +97,7 @@ const Dashboard = () => {
         taxa: ''
     };
     const [newAsset, setNewAsset] = useState<Asset>(initialAssetState);
+    const [averagePriceConfirmed, setAveragePriceConfirmed] = useState(false);
     const [selectedCategory, setSelectedCategory] = useState('acoes');
     const [quoteState, setQuoteState] = useState<{
         status: 'idle' | 'loading' | 'success' | 'error';
@@ -119,24 +131,16 @@ const Dashboard = () => {
                 if (!Number.isFinite(rawPrice) || rawPrice <= 0) throw new Error('Invalid quote');
                 const price = Math.round(rawPrice * 100) / 100;
 
-                setNewAsset(current => current.ticker.trim().toUpperCase() === ticker
-                    ? { ...current, ticker, precoUnitario: price }
-                    : current
-                );
                 setQuoteState({
                     status: 'success',
-                    message: `Cotação encontrada: ${price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`,
+                    message: `Cotação atual: ${price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}. Informe abaixo o seu preço médio de compra.`,
                     lastUpdate: response.data?.lastUpdate
                 });
             } catch (error: any) {
                 if (cancelled) return;
-                setNewAsset(current => current.ticker.trim().toUpperCase() === ticker
-                    ? { ...current, precoUnitario: 0 }
-                    : current
-                );
                 setQuoteState({
                     status: 'error',
-                    message: `${error?.response?.data?.error || 'Não foi possível encontrar esse ticker.'} Digite o preço manualmente.`
+                    message: `${error?.response?.data?.error || 'Não foi possível encontrar esse ticker.'} Informe o seu preço médio manualmente.`
                 });
             }
         }, 550);
@@ -187,6 +191,50 @@ const Dashboard = () => {
         fetchData();
     }, [selectedPortfolioId]);
 
+    const fetchResults = async () => {
+        setResultsLoading(true);
+        try {
+            const response = await axios.get<ClosedOperation[]>('/api/portfolio/results');
+            setClosedOperations(response.data);
+        } catch {
+            setNotice('Não foi possível carregar os resultados.');
+        } finally {
+            setResultsLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        if (sidebarView === 'resultados') void fetchResults();
+    }, [sidebarView]);
+
+    const openCloseModal = (asset: Asset) => {
+        setClosingAsset(asset);
+        setClosePrice(asset.precoAtual || asset.precoUnitario || 0);
+        setCloseFees(0);
+        setCloseError('');
+    };
+
+    const handleCloseOperation = async (event: React.FormEvent) => {
+        event.preventDefault();
+        if (!closingAsset?.id || isSaving) return;
+        setIsSaving(true);
+        setCloseError('');
+        try {
+            await axios.post(`/api/portfolio/asset/${closingAsset.id}/close`, {
+                salePrice: closePrice, fees: closeFees, closedAt: closeDate
+            });
+            const response = await axios.get('/api/portfolio', { params: { portfolioId: selectedPortfolioId } });
+            setPortfolio(response.data);
+            setClosingAsset(null);
+            setNotice('Operação fechada e guardada em Resultados.');
+            void fetchResults();
+        } catch (error: any) {
+            setCloseError(error?.response?.data?.error || 'Não foi possível fechar a operação.');
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
     const saveAsset = async (asset: Asset, id?: number) => {
         setIsSaving(true);
         try {
@@ -203,6 +251,7 @@ const Dashboard = () => {
             setIsModalOpen(false);
             setEditingAsset(null);
             setNewAsset(initialAssetState);
+            setAveragePriceConfirmed(false);
         } catch (error) {
             console.error("Failed to save asset", error);
             alert("Erro ao salvar ativo.");
@@ -273,12 +322,10 @@ const Dashboard = () => {
 
     const handleSaveAsset = (e: React.FormEvent) => {
         e.preventDefault();
-        if (isAutomaticQuoteCategory && !newAsset.precoUnitario) {
+        if (!['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(selectedCategory) && !newAsset.precoUnitario) {
             setQuoteState({
                 status: 'error',
-                message: quoteState.status === 'loading'
-                    ? 'Aguarde a busca da cotação.'
-                    : 'Informe o preço manualmente para adicionar este ativo.'
+                message: 'Informe o preço médio de compra para adicionar este ativo.'
             });
             return;
         }
@@ -286,7 +333,8 @@ const Dashboard = () => {
         const assetToSave = {
             ...newAsset,
             category: selectedCategory,
-            precoUnitario: valueBasedCategories.includes(selectedCategory) ? 1 : newAsset.precoUnitario
+            precoUnitario: valueBasedCategories.includes(selectedCategory) ? 1 : newAsset.precoUnitario,
+            confirmAveragePrice: editingAsset?.asset.source === 'b3' ? averagePriceConfirmed : true
         };
         if (!['renda_fixa', 'tesouro', 'coe'].includes(selectedCategory)) {
             delete assetToSave.indexador;
@@ -301,6 +349,7 @@ const Dashboard = () => {
     const openAddModal = () => {
         setEditingAsset(null);
         setNewAsset(initialAssetState);
+        setAveragePriceConfirmed(false);
         setSelectedCategory(analysisView === 'assets' ? activeTab : 'acoes');
 
         setIsModalOpen(true);
@@ -308,10 +357,10 @@ const Dashboard = () => {
 
     const openEditModal = (category: string, index: number, asset: Asset) => {
         setEditingAsset({ category, index, asset });
-        const calculatedUnitPrice = asset.precoAtual
-            || asset.precoUnitario
+        const calculatedUnitPrice = asset.precoUnitario
             || (asset.Quantidade > 0 ? (asset['Valor Atualizado'] || 0) / asset.Quantidade : 0);
         setNewAsset({ ...asset, precoUnitario: calculatedUnitPrice });
+        setAveragePriceConfirmed(Boolean(asset.costConfirmed));
         setSelectedCategory(category);
         setIsModalOpen(true);
     };
@@ -412,8 +461,8 @@ const Dashboard = () => {
                                 <Briefcase size={26} color="var(--accent-blue)" />
                             </div>
                             <div>
-                                <h1 style={{ fontSize: '1.55rem', fontWeight: 900, margin: 0, color: 'var(--accent-blue)', letterSpacing: '-0.5px' }}>Minha Carteira</h1>
-                                <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>Investimentos salvos neste computador</p>
+                                <h1 style={{ fontSize: '1.55rem', fontWeight: 900, margin: 0, color: 'var(--accent-blue)', letterSpacing: '-0.5px' }}>{sidebarView === 'resultados' ? 'Resultados' : 'Minha Carteira'}</h1>
+                                <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>{sidebarView === 'resultados' ? 'Operações fechadas e dividendos recebidos' : 'Investimentos salvos neste computador'}</p>
                             </div>
                         </div>
                     </div>
@@ -485,6 +534,8 @@ const Dashboard = () => {
                                 </div>
                             </div>
                         </div>
+                    ) : sidebarView === 'resultados' ? (
+                        <ResultsView operations={closedOperations} loading={resultsLoading} symbols={Object.values(portfolio.ativos).flatMap(items => items.map(item => item.ticker))} />
                     ) : sidebarView === 'mercado' ? (
                         <div style={{ maxWidth: '1600px', margin: '0 auto' }}>
                             <React.Suspense fallback={<p className="import-helper">Carregando mercado…</p>}>
@@ -522,7 +573,7 @@ const Dashboard = () => {
                                         <div><span>Posições</span><strong>{(portfolio.ativos[activeTab] || []).length}</strong></div>
                                     </div>
                                     {getTabData().length > 0 && <AssetAllocationChart title={['renda_fixa', 'tesouro', 'coe'].includes(activeTab) ? 'Por indexador' : 'Por ativo'} data={getTabData()} total={portfolio.totais[activeTab] || 0} showLegend={true} colors={COLORS} height="350px" innerRadius={80} outerRadius={110} />}
-                                    <PortfolioTable assets={portfolio.ativos[activeTab] || []} activeTab={activeTab} onEdit={openEditModal} onDelete={handleDelete} onAddAsset={openAddModal} />
+                                    <PortfolioTable assets={portfolio.ativos[activeTab] || []} activeTab={activeTab} onEdit={openEditModal} onDelete={handleDelete} onAddAsset={openAddModal} onCloseAsset={openCloseModal} />
                                 </div>
                             ) : (
                                 <PortfolioAnalytics
@@ -605,7 +656,7 @@ const Dashboard = () => {
                                     onChange={e => setNewAsset({
                                         ...newAsset,
                                         ticker: e.target.value.toUpperCase(),
-                                        precoUnitario: isAutomaticQuoteCategory ? 0 : newAsset.precoUnitario
+                                        precoUnitario: newAsset.precoUnitario
                                     })}
                                     style={{ background: 'var(--bg-dark)', border: '1px solid var(--glass-border)', color: 'var(--text-main)', padding: '0.8rem 1rem', borderRadius: '12px', fontSize: '1rem', outline: 'none' }}
                                 />
@@ -642,18 +693,17 @@ const Dashboard = () => {
                                 />
                             </div>
 
-                            {/* PREÇO ATUAL / TAXA */}
-                            {['acoes', 'fiis', 'fundos', 'etfs', 'acoes_internacionais', 'bonds', 'etfs_internacional'].includes(selectedCategory) && (
+                            {/* PREÇO MÉDIO DE COMPRA */}
+                            {['acoes', 'fiis', 'fundos', 'etfs', 'acoes_internacionais', 'bonds', 'etfs_internacional', 'cripto'].includes(selectedCategory) && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                                    <label style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 600 }}>PREÇO ATUAL POR UNIDADE</label>
+                                    <label style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontWeight: 600 }}>PREÇO MÉDIO DE COMPRA POR UNIDADE</label>
                                     <input
                                         type="number"
                                         step="any"
-                                        min="0"
+                                        min="0.00000001"
                                         value={newAsset.precoUnitario}
-                                        readOnly={isAutomaticQuoteCategory && quoteState.status !== 'error'}
                                         onChange={e => setNewAsset({ ...newAsset, precoUnitario: Number(e.target.value) })}
-                                        style={{ background: 'var(--bg-dark)', border: '1px solid var(--glass-border)', color: 'var(--text-main)', padding: '0.8rem 1rem', borderRadius: '12px', fontSize: '1rem', outline: 'none', cursor: isAutomaticQuoteCategory && quoteState.status !== 'error' ? 'default' : 'text' }}
+                                        style={{ background: 'var(--bg-dark)', border: '1px solid var(--glass-border)', color: 'var(--text-main)', padding: '0.8rem 1rem', borderRadius: '12px', fontSize: '1rem', outline: 'none' }}
                                     />
                                     <span
                                         aria-live={isAutomaticQuoteCategory ? 'polite' : undefined}
@@ -664,6 +714,13 @@ const Dashboard = () => {
                                             : `Valor calculado: ${(newAsset.Quantidade * (newAsset.precoUnitario || 0)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`}
                                     </span>
                                 </div>
+                            )}
+
+                            {editingAsset?.asset.source === 'b3' && !['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(selectedCategory) && (
+                                <label style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 10, color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
+                                    <input type="checkbox" checked={averagePriceConfirmed} onChange={event => setAveragePriceConfirmed(event.target.checked)} />
+                                    Confirmo que este é o meu preço médio de compra. A cotação importada da B3 pode ser apenas o preço atual.
+                                </label>
                             )}
 
                             {['renda_fixa', 'tesouro', 'coe'].includes(selectedCategory) && (
@@ -705,10 +762,40 @@ const Dashboard = () => {
                         </div>
                     </div>
 
-                    <button type="submit" disabled={isSaving || (isAutomaticQuoteCategory && quoteState.status === 'loading')} style={{ width: '100%', background: 'var(--accent-blue)', border: 'none', color: 'white', padding: '1.2rem', borderRadius: '12px', fontWeight: 800, fontSize: '1rem', cursor: isSaving || (isAutomaticQuoteCategory && quoteState.status === 'loading') ? 'not-allowed' : 'pointer', transition: 'all 0.2s', boxShadow: '0 8px 25px rgba(56, 189, 248, 0.3)', opacity: isAutomaticQuoteCategory && quoteState.status === 'loading' ? 0.7 : 1 }}>
-                        {isSaving ? 'Salvando...' : isAutomaticQuoteCategory && quoteState.status === 'loading' ? 'Buscando cotação...' : editingAsset ? 'Atualizar Ativo' : 'Adicionar à Carteira'}
+                    <button type="submit" disabled={isSaving} style={{ width: '100%', background: 'var(--accent-blue)', border: 'none', color: 'white', padding: '1.2rem', borderRadius: '12px', fontWeight: 800, fontSize: '1rem', cursor: isSaving ? 'not-allowed' : 'pointer', transition: 'all 0.2s', boxShadow: '0 8px 25px rgba(56, 189, 248, 0.3)' }}>
+                        {isSaving ? 'Salvando...' : editingAsset ? 'Atualizar Ativo' : 'Adicionar à Carteira'}
                     </button>
                 </form>
+            </Modal>
+
+            <Modal isOpen={closingAsset !== null} onClose={() => setClosingAsset(null)} title={`Fechar operação · ${closingAsset?.ticker || ''}`}>
+                {closingAsset && <form onSubmit={handleCloseOperation} style={{ display: 'grid', gap: '1rem' }}>
+                    <p style={{ color: 'var(--text-muted)', margin: 0 }}>
+                        A posição inteira ({closingAsset.Quantidade.toLocaleString('pt-BR')} unidades) sairá da carteira e ficará guardada em Resultados.
+                    </p>
+                    <p style={{ margin: 0 }}>Preço médio de compra: <strong>{(closingAsset.precoUnitario || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</strong></p>
+                    <label>Preço de venda por unidade
+                        <input required type="number" min="0.00000001" step="any" value={closePrice} onChange={event => setClosePrice(Number(event.target.value))}
+                            style={{ display: 'block', width: '100%', marginTop: 6, padding: '0.8rem', background: 'var(--bg-dark)', color: 'var(--text-main)', border: '1px solid var(--glass-border)', borderRadius: 10 }} />
+                    </label>
+                    <label>Custos de venda (opcional)
+                        <input type="number" min="0" step="any" value={closeFees} onChange={event => setCloseFees(Number(event.target.value))}
+                            style={{ display: 'block', width: '100%', marginTop: 6, padding: '0.8rem', background: 'var(--bg-dark)', color: 'var(--text-main)', border: '1px solid var(--glass-border)', borderRadius: 10 }} />
+                    </label>
+                    <label>Data do fecho
+                        <input required type="date" value={closeDate} onChange={event => setCloseDate(event.target.value)}
+                            style={{ display: 'block', width: '100%', marginTop: 6, padding: '0.8rem', background: 'var(--bg-dark)', color: 'var(--text-main)', border: '1px solid var(--glass-border)', borderRadius: 10 }} />
+                    </label>
+                    <div className="glass-card" style={{ padding: '1rem', borderRadius: 10 }}>
+                        Lucro estimado: <strong style={{ color: (closingAsset.Quantidade * (closePrice - (closingAsset.precoUnitario || 0)) - closeFees) >= 0 ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}>
+                            {(closingAsset.Quantidade * (closePrice - (closingAsset.precoUnitario || 0)) - closeFees).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                        </strong>
+                    </div>
+                    {closeError && <p role="alert" style={{ color: 'var(--accent-rose)', margin: 0 }}>{closeError}</p>}
+                    <button type="submit" disabled={isSaving} style={{ background: 'var(--accent-emerald)', color: '#06120d', border: 0, borderRadius: 10, padding: '1rem', fontWeight: 800, cursor: 'pointer' }}>
+                        {isSaving ? 'A guardar…' : 'Confirmar fecho'}
+                    </button>
+                </form>}
             </Modal>
 
             <Modal isOpen={isImportModalOpen} onClose={() => setIsImportModalOpen(false)} title="Importar Planilha B3">
