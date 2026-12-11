@@ -17,6 +17,8 @@ await db.exec(readFileSync(new URL('../migrations/006_closed_operations.sql', im
 await db.exec(readFileSync(new URL('../migrations/007_confirm_average_price.sql', import.meta.url), 'utf8'));
 await db.exec(readFileSync(new URL('../migrations/008_dividends.sql', import.meta.url), 'utf8'));
 
+await db.exec(readFileSync(new URL('../migrations/009_position_market_price.sql', import.meta.url), 'utf8'));
+
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 beforeAll(async () => {
     await db.run("INSERT INTO users (id, email, password_hash) VALUES (1, 'owner@example.com', 'test')");
@@ -53,8 +55,8 @@ describe('closed operations', () => {
         const service = new PortfolioService();
         await service.bulkAddAssets(1, [{ ticker: 'ABCD3', category: 'acoes', Quantidade: 6, precoUnitario: 27, Instituição: 'Corretora X' }], 1);
 
-        const position = await db.get("SELECT quantity, avg_price, cost_confirmed FROM portfolios WHERE user_id = 1 AND source = 'b3'");
-        expect(position).toMatchObject({ quantity: 6, avg_price: 19, cost_confirmed: 1 });
+        const position = await db.get("SELECT quantity, avg_price, reference_price, cost_confirmed FROM portfolios WHERE user_id = 1 AND source = 'b3'");
+        expect(position).toMatchObject({ quantity: 6, avg_price: 19, reference_price: 27, cost_confirmed: 1 });
     });
 
     it('saves dividend receipts separately for each user and allows removal', async () => {

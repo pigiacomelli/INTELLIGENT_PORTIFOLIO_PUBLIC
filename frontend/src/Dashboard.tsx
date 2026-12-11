@@ -20,7 +20,7 @@ import { ResultsView } from './components/ResultsView';
 import { HowItWorksModal } from './components/HowItWorksModal';
 import { TABS, B3_INSTITUTIONS, COLORS, CATEGORIES } from './utils/dashboardUtils';
 import { assetValue } from './utils/portfolioMath';
-import { EMPTY_ANALYSIS, type AllocationTargets, type AnalysisData, type AssetMetadata, type CashFlow } from './utils/portfolioAnalysis';
+import { EMPTY_ANALYSIS, type AllocationTargets, type AnalysisData, type AssetMetadata } from './utils/portfolioAnalysis';
 
 import axios from 'axios';
 import { Sidebar } from './components/Sidebar';
@@ -31,13 +31,24 @@ const MercadoHoje = React.lazy(() => import('./components/MercadoHoje').then(mod
 const AIChat = React.lazy(() => import('./components/AIChat').then(module => ({ default: module.AIChat })));
 
 const Modal = ({ isOpen, onClose, title, children }: { isOpen: boolean, onClose: () => void, title: string, children: React.ReactNode }) => {
+    useEffect(() => {
+        if (!isOpen) return;
+        const closeOnEscape = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') onClose();
+        };
+        document.addEventListener('keydown', closeOnEscape);
+        return () => document.removeEventListener('keydown', closeOnEscape);
+    }, [isOpen, onClose]);
+
     if (!isOpen) return null;
     return (
-        <div className="animate-fade-in" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.75)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 2000 }}>
-            <div className="glass-card modal-card" style={{ width: '95%', maxWidth: '760px', padding: '2rem', borderRadius: '18px', background: 'var(--bg-panel)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
-                    <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-main)' }}>{title}</h2>
-                    <button onClick={onClose} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', outline: 'none' }}><X size={20} /></button>
+        <div className="modal-backdrop animate-fade-in">
+            <div className="modal-card" role="dialog" aria-modal="true" aria-label={title}>
+                <div className="modal-card__header">
+                    <h2>{title}</h2>
+                    <button type="button" className="icon-button" onClick={onClose} aria-label="Fechar janela">
+                        <X size={20} aria-hidden="true" />
+                    </button>
                 </div>
                 {children}
             </div>
@@ -47,7 +58,7 @@ const Modal = ({ isOpen, onClose, title, children }: { isOpen: boolean, onClose:
 
 const Dashboard = () => {
     const [activeTab, setActiveTab] = useState('acoes');
-    const [analysisView, setAnalysisView] = useState<'overview' | 'allocation' | 'risks' | 'assets' | 'performance'>('overview');
+    const [analysisView, setAnalysisView] = useState<'overview' | 'allocation' | 'risks' | 'assets' | 'simulator'>('overview');
     const [analysisData, setAnalysisData] = useState<AnalysisData>(EMPTY_ANALYSIS);
     const [portfolio, setPortfolio] = useState<Portfolio>(portfolioDataInitial as unknown as Portfolio);
     const [isAppLoading, setIsAppLoading] = useState(true);
@@ -157,8 +168,8 @@ const Dashboard = () => {
                 // 1. Fetch Groups first
                 const groupsRes = await axios.get('/api/portfolio/groups');
                 setPortfolioGroups(groupsRes.data);
-                if (groupsRes.data.length > 0 && !selectedPortfolioId) {
-                    setSelectedPortfolioId(groupsRes.data[0].id);
+                if (groupsRes.data.length > 0) {
+                    setSelectedPortfolioId(current => current || groupsRes.data[0].id);
                 }
             } catch (error) {
                 console.error("Error fetching portfolio groups:", error);
@@ -209,7 +220,7 @@ const Dashboard = () => {
 
     const openCloseModal = (asset: Asset) => {
         setClosingAsset(asset);
-        setClosePrice(asset.precoAtual || asset.precoUnitario || 0);
+        setClosePrice(asset.precoAtual || 0);
         setCloseFees(0);
         setCloseError('');
     };
@@ -322,7 +333,7 @@ const Dashboard = () => {
 
     const handleSaveAsset = (e: React.FormEvent) => {
         e.preventDefault();
-        if (!['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(selectedCategory) && !newAsset.precoUnitario) {
+        if (!['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(selectedCategory) && (editingAsset?.asset.source !== 'b3' || averagePriceConfirmed) && !newAsset.precoUnitario) {
             setQuoteState({
                 status: 'error',
                 message: 'Informe o preço médio de compra para adicionar este ativo.'
@@ -357,9 +368,7 @@ const Dashboard = () => {
 
     const openEditModal = (category: string, index: number, asset: Asset) => {
         setEditingAsset({ category, index, asset });
-        const calculatedUnitPrice = asset.precoUnitario
-            || (asset.Quantidade > 0 ? (asset['Valor Atualizado'] || 0) / asset.Quantidade : 0);
-        setNewAsset({ ...asset, precoUnitario: calculatedUnitPrice });
+        setNewAsset({ ...asset, precoUnitario: asset.costConfirmed ? asset.precoUnitario : undefined });
         setAveragePriceConfirmed(Boolean(asset.costConfirmed));
         setSelectedCategory(category);
         setIsModalOpen(true);
@@ -377,22 +386,9 @@ const Dashboard = () => {
     }, [portfolio]);
 
     const saveAnalysisSettings = async (targets: AllocationTargets | null, assetMetadata: AssetMetadata) => {
-        await axios.put('/api/portfolio/analysis/settings', { portfolioId: selectedPortfolioId, targets, assetMetadata });
-        setAnalysisData(current => ({ ...current, targets, assetMetadata }));
+        const response = await axios.put('/api/portfolio/analysis/settings', { portfolioId: selectedPortfolioId, targets, assetMetadata });
+        setAnalysisData(current => ({ ...current, targets: response.data.targets, assetMetadata: response.data.assetMetadata }));
     };
-    const addCashFlow = async (flow: Omit<CashFlow, 'id'>) => {
-        const response = await axios.post('/api/portfolio/analysis/flows', { ...flow, portfolioId: selectedPortfolioId });
-        setAnalysisData(current => ({ ...current, cashFlows: [response.data, ...current.cashFlows].sort((a, b) => b.date.localeCompare(a.date)) }));
-    };
-    const deleteCashFlow = async (id: number) => {
-        await axios.delete(`/api/portfolio/analysis/flows/${id}`, { params: { portfolioId: selectedPortfolioId } });
-        setAnalysisData(current => ({ ...current, cashFlows: current.cashFlows.filter(flow => flow.id !== id) }));
-    };
-    const confirmFlowHistory = async (confirmed: boolean) => {
-        const response = await axios.put('/api/portfolio/analysis/flows/confirmation', { portfolioId: selectedPortfolioId, confirmed });
-        setAnalysisData(current => ({ ...current, flowsCompleteFrom: response.data.flowsCompleteFrom }));
-    };
-
     const getTabData = () => {
         // Categories that should show indexer distribution instead of ticker distribution
         if (['renda_fixa', 'tesouro', 'coe'].includes(activeTab)) {
@@ -410,87 +406,90 @@ const Dashboard = () => {
         });
         return [...byTicker.entries()].map(([name, value]) => ({ name, value }));
     };
+    const viewMeta = sidebarView === 'resultados'
+        ? { title: 'Resultados', subtitle: 'Operações fechadas e dividendos recebidos' }
+        : sidebarView === 'mercado'
+            ? { title: 'Mercado', subtitle: 'Cotações e contexto para os seus ativos' }
+            : { title: 'Minha Carteira', subtitle: 'Posições e distribuição do patrimônio' };
+
     return (
-        <div className="dashboard-shell" style={{ display: 'flex', height: '100vh', width: '100vw', backgroundColor: 'var(--bg-dark)', color: 'var(--text-main)', fontFamily: "'Inter', sans-serif", overflow: 'hidden' }}>
+        <div className="dashboard-shell">
+            <a className="skip-link" href="#portfolio-content">Ir para o conteúdo</a>
             <style>{`
                 .table-row-hover:hover { background: rgba(255, 255, 255, 0.05) !important; transform: translateY(-2px); }
-                .tab-btn-pill { background: transparent; border: none; color: var(--text-muted); padding: 0.6rem 1.2rem; border-radius: 12px; font-weight: 700; font-size: 0.85rem; cursor: pointer; display: flex; align-items: center; transition: all 0.2s; white-space: nowrap; }
+                .tab-btn-pill { background: transparent; border: none; color: var(--text-muted); padding: 0.6rem 1.2rem; border-radius: 12px; font-weight: 700; font-size: 0.85rem; cursor: pointer; display: flex; align-items: center; transition: color 0.2s, background-color 0.2s; white-space: nowrap; }
                 .tab-btn-pill.active { background: rgba(56, 189, 248, 0.15); color: var(--accent-blue); }
                 .tab-btn-pill:hover:not(.active) { background: rgba(255, 255, 255, 0.05); color: var(--text-main); }
                 @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
                 @keyframes float { 0% { transform: translateY(0px); } 50% { transform: translateY(-5px); } 100% { transform: translateY(0px); } }
                 .float-animation { animation: float 3s ease-in-out infinite; }
-                .sidebar-collapsible { width: 280px; min-width: 280px; overflow: hidden; transition: width 0.35s cubic-bezier(0.4,0,0.2,1), min-width 0.35s cubic-bezier(0.4,0,0.2,1), opacity 0.3s; }
-                .sidebar-collapsible.closed { width: 0 !important; min-width: 0 !important; opacity: 0; padding: 0; }
             `}</style>
 
             {/* Side Navigation */}
             <Sidebar
                 isOpen={isSidebarOpen}
                 currentView={sidebarView}
-                onViewChange={setSidebarView}
+                onViewChange={(view) => {
+                    setSidebarView(view);
+                    if (window.innerWidth <= 900) setIsSidebarOpen(false);
+                }}
                 onHowItWorks={() => setIsHowItWorksOpen(true)}
             />
 
             {/* Content Area */}
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', position: 'relative' }}>
+            <div className="dashboard-main">
                 {/* Dynamic Header */}
-                <header className="dashboard-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1.5rem 3rem', background: 'rgba(15, 23, 42, 0.4)', backdropFilter: 'blur(20px)', borderBottom: '1px solid var(--glass-border)', zIndex: 50 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1.2rem' }}>
+                <header className="dashboard-header">
+                    <div className="dashboard-header__identity">
                         {/* Hamburger / sidebar toggle */}
                         <button
+                            type="button"
+                            className="icon-button dashboard-menu-button"
                             onClick={() => setIsSidebarOpen(o => !o)}
-                            title={isSidebarOpen ? 'Fechar menu' : 'Abrir menu'}
-                            style={{
-                                background: isSidebarOpen ? 'rgba(56,189,248,0.12)' : 'rgba(255,255,255,0.05)',
-                                border: `1px solid ${isSidebarOpen ? 'rgba(56,189,248,0.4)' : 'var(--glass-border)'}`,
-                                borderRadius: '12px',
-                                color: isSidebarOpen ? 'var(--accent-blue)' : 'var(--text-muted)',
-                                width: '42px', height: '42px',
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                cursor: 'pointer', flexShrink: 0,
-                                transition: 'all 0.25s'
-                            }}
+                            aria-label={isSidebarOpen ? 'Fechar menu' : 'Abrir menu'}
+                            aria-expanded={isSidebarOpen}
+                            aria-controls="main-navigation"
                         >
-                            {isSidebarOpen ? <X size={20} /> : <Menu size={20} />}
+                            {isSidebarOpen ? <X size={20} aria-hidden="true" /> : <Menu size={20} aria-hidden="true" />}
                         </button>
 
                         {/* Logo / brand (always visible) */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
-                            <div style={{ background: 'rgba(56,189,248,0.1)', padding: '0.55rem', borderRadius: '10px', display: 'flex' }}>
-                                <Briefcase size={26} color="var(--accent-blue)" />
+                        <div className="dashboard-title">
+                            <div className="dashboard-title__mark">
+                                <Briefcase size={23} aria-hidden="true" />
                             </div>
                             <div>
-                                <h1 style={{ fontSize: '1.55rem', fontWeight: 900, margin: 0, color: 'var(--accent-blue)', letterSpacing: '-0.5px' }}>{sidebarView === 'resultados' ? 'Resultados' : 'Minha Carteira'}</h1>
-                                <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>{sidebarView === 'resultados' ? 'Operações fechadas e dividendos recebidos' : 'Investimentos salvos neste computador'}</p>
+                                <h1>{viewMeta.title}</h1>
+                                <p>{viewMeta.subtitle}</p>
                             </div>
                         </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem' }}>
+                    <div className="dashboard-header__actions">
                         {sidebarView === 'carteira' && (
                             <>
-                                <button onClick={() => setIsImportModalOpen(true)} style={{ background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.3)', color: 'var(--accent-blue)', padding: '0.8rem 1.6rem', borderRadius: '12px', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', transition: 'all 0.2s' }}>
-                                    <Upload size={18} /> Importar B3
+                                <button type="button" className="toolbar-button toolbar-button--secondary" onClick={() => setIsImportModalOpen(true)}>
+                                    <Upload size={18} aria-hidden="true" /> <span>Importar B3</span>
                                 </button>
-                                <button onClick={openAddModal} style={{ background: 'var(--accent-blue)', border: 'none', color: 'white', padding: '0.8rem 1.6rem', borderRadius: '12px', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', transition: 'all 0.2s', boxShadow: '0 4px 15px rgba(56, 189, 248, 0.25)' }}>
-                                    <Plus size={18} /> Adicionar Ativo
+                                <button type="button" className="toolbar-button toolbar-button--primary" onClick={openAddModal}>
+                                    <Plus size={18} aria-hidden="true" /> <span>Adicionar Ativo</span>
                                 </button>
                             </>
                         )}
 
-                        <div style={{ background: 'rgba(30, 41, 59, 0.6)', border: '1px solid var(--glass-border)', padding: '0.8rem 1.5rem', borderRadius: '14px', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-                            <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <BadgeDollarSign size={14} /> Patrimônio Consolidado
+                        <div className="header-balance">
+                            <span>
+                                <BadgeDollarSign size={15} aria-hidden="true" /> Patrimônio consolidado
                             </span>
-                            <span style={{ color: 'var(--accent-blue)', fontSize: '1.6rem', fontWeight: 900 }}>R$ {(totalValue + caixaTotal).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                            <strong>{(totalValue + caixaTotal).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</strong>
                         </div>
                     </div>
                 </header>
-                {notice && <div className="dashboard-notice"><CheckCircle2 size={18} /> {notice}</div>}
+                {!!portfolio.missingQuotes && <p role="status">Patrimônio parcial: há posições sem cotação. Informe o preço de referência nos detalhes do ativo.</p>}
+                {notice && <div className="dashboard-notice" role="status" aria-live="polite"><CheckCircle2 size={18} aria-hidden="true" /> {notice}</div>}
 
                 {/* Main Content Scrollable Area */}
-                <div className="dashboard-content" style={{ flex: 1, overflowY: 'auto', padding: '2.5rem 3rem', scrollbarWidth: 'none' }}>
+                <main id="portfolio-content" className="dashboard-content" tabIndex={-1}>
                     {isAppLoading ? (
                         <div style={{
                             display: 'flex',
@@ -516,7 +515,7 @@ const Dashboard = () => {
                                 <h2 className="text-gradient-premium" style={{ fontSize: '2rem', fontWeight: 950, marginBottom: '0.5rem', letterSpacing: '-1px' }}>
                                     Intelligent Portfolio
                                 </h2>
-                                <p style={{ color: 'var(--text-muted)', fontSize: '1rem', fontWeight: 600 }}> Sincronizando sua inteligência financeira...</p>
+                                <p style={{ color: 'var(--text-muted)', fontSize: '1rem', fontWeight: 600 }}>Sincronizando sua inteligência financeira…</p>
                                 <div style={{
                                     width: '200px',
                                     height: '4px',
@@ -543,20 +542,20 @@ const Dashboard = () => {
                             </React.Suspense>
                         </div>
                     ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem', maxWidth: '1800px', margin: '0 auto', width: '100%' }}>
+                        <div className="portfolio-workspace">
                             <nav className="analysis-nav" aria-label="Análise da carteira">
                                 {([
                                     ['overview', 'Visão geral'],
                                     ['allocation', 'Alocação'],
+                                    ['simulator', 'Simular aporte'],
                                     ['risks', 'Riscos'],
-                                    ['assets', 'Ativos'],
-                                    ['performance', 'Desempenho']
+                                    ['assets', 'Ativos']
                                 ] as const).map(([view, label]) => (
                                     <button key={view} type="button" className={analysisView === view ? 'is-active' : ''} aria-current={analysisView === view ? 'page' : undefined} onClick={() => setAnalysisView(view)}>{label}</button>
                                 ))}
                             </nav>
 
-                            {totalValue === 0 && caixaTotal === 0 ? (
+                            {analysisView !== 'allocation' && Object.values(portfolio.ativos).every(items => !items.length) ? (
                                 <EmptyPortfolio onAddAsset={openAddModal} onImport={() => setIsImportModalOpen(true)} />
                             ) : analysisView === 'assets' ? (
                                 <div className="analysis-page">
@@ -577,28 +576,34 @@ const Dashboard = () => {
                                 </div>
                             ) : (
                                 <PortfolioAnalytics
+                                    key={selectedPortfolioId}
                                     view={analysisView}
                                     portfolio={portfolio}
                                     analysis={analysisData}
-                                    portfolioId={selectedPortfolioId}
                                     onSaveSettings={saveAnalysisSettings}
-                                    onAddFlow={addCashFlow}
-                                    onDeleteFlow={deleteCashFlow}
-                                    onConfirmFlowHistory={confirmFlowHistory}
                                 />
                             )}
                         </div>
                     )}
-                </div>
+                </main>
             </div >
 
             {/* Float Elements & Modals */}
-            < button aria-label={showAIChat ? 'Fechar consultor IA' : 'Abrir consultor IA'} onClick={() => { if (!showAIChat) setChatOpened(true); setShowAIChat(!showAIChat); }} style={{ position: 'fixed', bottom: '1rem', right: '1rem', width: '52px', height: '52px', borderRadius: '16px', background: 'var(--accent-blue)', border: 'none', color: 'white', display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', zIndex: 1000, transition: 'all 0.3s', transform: showAIChat ? 'rotate(45deg)' : 'none', boxShadow: '0 8px 30px rgba(56, 189, 248, 0.4)' }}> {showAIChat ? <X size={28} /> : <Sparkles size={28} />}</button >
+            <button
+                type="button"
+                className={`ai-fab${showAIChat ? ' is-open' : ''}`}
+                aria-label={showAIChat ? 'Fechar consultor IA' : 'Abrir consultor IA'}
+                aria-expanded={showAIChat}
+                aria-controls="ai-consultant"
+                onClick={() => { if (!showAIChat) setChatOpened(true); setShowAIChat(!showAIChat); }}
+            >
+                {showAIChat ? <X size={24} aria-hidden="true" /> : <Sparkles size={24} aria-hidden="true" />}
+            </button>
 
-            <div style={{ position: 'fixed', top: '2rem', right: showAIChat ? '3rem' : '-500px', bottom: '2.5rem', width: '450px', background: 'var(--bg-panel)', border: '1px solid var(--glass-border)', borderRadius: '24px', boxShadow: '0 20px 50px rgba(0, 0, 0, 0.6)', zIndex: 1001, display: 'flex', flexDirection: 'column', transition: 'all 0.5s cubic-bezier(0.4, 0, 0.2, 1)', opacity: showAIChat ? 1 : 0, overflow: 'hidden' }}>
-                <div style={{ padding: '2rem', background: 'rgba(30, 41, 59, 0.5)', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div id="ai-consultant" className={`ai-drawer${showAIChat ? ' is-open' : ''}`} role="dialog" aria-label="Consultor IA" aria-hidden={!showAIChat} inert={showAIChat ? undefined : true}>
+                <div className="ai-drawer__header">
                     <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}><div style={{ background: 'rgba(56, 189, 248, 0.1)', padding: '0.8rem', borderRadius: '14px' }}><Sparkles size={24} color="var(--accent-blue)" /></div><div><span style={{ fontWeight: 900, fontSize: '1.2rem', display: 'block', color: 'var(--text-main)', letterSpacing: '-0.5px' }}>Consultor IA</span><span style={{ fontSize: '0.85rem', color: 'var(--text-muted)', fontWeight: 600 }}>Cérebro Quantitativo Ativo</span></div></div>
-                    <button onClick={() => setShowAIChat(false)} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', outline: 'none' }}><X size={24} /></button>
+                    <button type="button" className="icon-button" onClick={() => setShowAIChat(false)} aria-label="Fechar consultor IA"><X size={20} aria-hidden="true" /></button>
                 </div>
                 <div style={{ flex: 1, overflow: 'hidden' }}>{chatOpened && <React.Suspense fallback={<p className="import-helper">Carregando consultor…</p>}><AIChat /></React.Suspense>}</div>
             </div>
@@ -671,7 +676,7 @@ const Dashboard = () => {
                                         onChange={e => setNewAsset({ ...newAsset, Instituição: e.target.value })}
                                         style={{ background: 'var(--bg-dark)', border: '1px solid var(--glass-border)', color: 'var(--text-main)', padding: '0.8rem 1rem', borderRadius: '12px', fontSize: '1rem', outline: 'none' }}
                                     >
-                                        <option value="">Selecione...</option>
+                                        <option value="">Selecione…</option>
                                         {B3_INSTITUTIONS.map(inst => <option key={inst} value={inst}>{inst}</option>)}
                                     </select>
                                 </div>
@@ -701,7 +706,7 @@ const Dashboard = () => {
                                         type="number"
                                         step="any"
                                         min="0.00000001"
-                                        value={newAsset.precoUnitario}
+                                        value={newAsset.precoUnitario || ''}
                                         onChange={e => setNewAsset({ ...newAsset, precoUnitario: Number(e.target.value) })}
                                         style={{ background: 'var(--bg-dark)', border: '1px solid var(--glass-border)', color: 'var(--text-main)', padding: '0.8rem 1rem', borderRadius: '12px', fontSize: '1rem', outline: 'none' }}
                                     />
@@ -716,6 +721,9 @@ const Dashboard = () => {
                                 </div>
                             )}
 
+                            {!['renda_fixa','tesouro','coe','caixa','imoveis'].includes(selectedCategory) && <label>Cotação de referência por unidade (R$)
+                                <input type="number" step="any" min="0.00000001" value={newAsset.referencePrice ?? ''} onChange={e => setNewAsset({...newAsset, referencePrice:e.target.value ? Number(e.target.value) : null})} />
+                            </label>}
                             {editingAsset?.asset.source === 'b3' && !['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(selectedCategory) && (
                                 <label style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 10, color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
                                     <input type="checkbox" checked={averagePriceConfirmed} onChange={event => setAveragePriceConfirmed(event.target.checked)} />
@@ -762,8 +770,8 @@ const Dashboard = () => {
                         </div>
                     </div>
 
-                    <button type="submit" disabled={isSaving} style={{ width: '100%', background: 'var(--accent-blue)', border: 'none', color: 'white', padding: '1.2rem', borderRadius: '12px', fontWeight: 800, fontSize: '1rem', cursor: isSaving ? 'not-allowed' : 'pointer', transition: 'all 0.2s', boxShadow: '0 8px 25px rgba(56, 189, 248, 0.3)' }}>
-                        {isSaving ? 'Salvando...' : editingAsset ? 'Atualizar Ativo' : 'Adicionar à Carteira'}
+                    <button type="submit" disabled={isSaving} style={{ width: '100%', background: 'var(--accent-blue)', border: 'none', color: 'white', padding: '1.2rem', borderRadius: '12px', fontWeight: 800, fontSize: '1rem', cursor: isSaving ? 'not-allowed' : 'pointer', transition: 'background-color 0.2s, box-shadow 0.2s', boxShadow: '0 8px 25px rgba(56, 189, 248, 0.3)' }}>
+                        {isSaving ? 'Salvando…' : editingAsset ? 'Atualizar Ativo' : 'Adicionar à Carteira'}
                     </button>
                 </form>
             </Modal>
@@ -811,7 +819,7 @@ const Dashboard = () => {
                         <input
                             required
                             autoFocus
-                            placeholder="Ex: Aposentadoria, Dividendos..."
+                            placeholder="Ex: Aposentadoria, Dividendos…"
                             value={newPortfolioName}
                             onChange={e => setNewPortfolioName(e.target.value)}
                             style={{ background: 'var(--bg-dark)', border: '1px solid var(--glass-border)', color: 'var(--text-main)', padding: '1rem', borderRadius: '12px', fontSize: '1.1rem', outline: 'none' }}

@@ -92,6 +92,8 @@ const categoryFromSheet = (sheetName: string) => {
     if (sheet.includes('emprestimo')) return 'emprestimos';
     if (sheet.includes('fundo imobiliario') || sheet === 'fii' || sheet === 'fiis') return 'fiis';
     if (sheet.includes('imovel') || sheet.includes('imovei') || sheet.includes('real estate')) return 'imoveis';
+    if (/\bbonds?\b/.test(sheet)) return 'bonds';
+    if (sheet.includes('etf') && sheet.includes('internacion')) return 'etfs_internacional';
     if (sheet.includes('tesouro')) return 'tesouro';
     if (sheet.includes('renda fixa')) return 'renda_fixa';
     if (sheet === 'coe' || sheet.includes('operacoes estruturadas')) return 'coe';
@@ -177,7 +179,7 @@ const rowToAsset = (row: Record<string, unknown>, sheetName: string): Asset | nu
     }
 
     let finalTicker = ticker.toUpperCase().trim();
-    const noSuffixCategories = ['cripto', 'etfs_internacional', 'renda_fixa', 'tesouro', 'coe', 'fundos', 'imoveis'];
+    const noSuffixCategories = ['bonds', 'cripto', 'etfs_internacional', 'renda_fixa', 'tesouro', 'coe', 'fundos', 'imoveis'];
     if (!noSuffixCategories.includes(category) && !finalTicker.includes('.') && !finalTicker.includes(' ')) {
         if (finalTicker.length >= 4 && finalTicker.length <= 6) finalTicker += '.SA';
     }

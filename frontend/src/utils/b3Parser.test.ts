@@ -132,3 +132,9 @@ describe('parseB3Workbook', () => {
         expect(result.warnings.some(warning => warning.includes('A aba Renda Fixa difere'))).toBe(true);
     });
 });
+
+it('reconhece as abas explícitas de bonds e ETFs internacionais', () => {
+    const rows = [['Ticker', 'Quantidade', 'Valor Atualizado'], ['TEST', 2, 20]];
+    const { assets } = parseB3Workbook(workbookFromSheets({ Bonds: rows, 'ETFs internacionais': rows }));
+    expect(assets.map(a => [a.category, a.ticker]).sort()).toEqual([['bonds', 'TEST'], ['etfs_internacional', 'TEST']]);
+});

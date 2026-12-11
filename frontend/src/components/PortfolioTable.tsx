@@ -140,7 +140,7 @@ export const PortfolioTable: React.FC<PortfolioTableProps> = ({ assets, activeTa
                                             <small style={{ color: asset.costConfirmed ? 'var(--text-muted)' : 'var(--accent-amber)', fontSize: '0.72rem', fontWeight: 700 }}>
                                                 {asset.costConfirmed ? `Preço médio: ${(asset.precoUnitario || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Preço médio por confirmar'}
                                             </small>
-                                            <small style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>Atual: {(asset.precoAtual || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</small>
+                                            <small style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>{asset.precoAtual ? (asset.cotacaoAutomatica ? 'Mercado: ' : 'Referência: ') + asset.precoAtual.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : 'Sem cotação'}</small>
                                         </div>
                                     )}
                                 </td>

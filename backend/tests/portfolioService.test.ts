@@ -21,7 +21,7 @@ describe('PortfolioService current value calculation', () => {
             id: 10,
             symbol: 'TEST11.SA',
             quantity: 12,
-            avg_price: 8.5,
+            avg_price: 8.5, reference_price: 9,
             cost_confirmed: 1,
             type: 'etfs',
             source: 'b3'
@@ -45,14 +45,14 @@ describe('PortfolioService current value calculation', () => {
         const asset = dashboard.ativos.etfs[0];
 
         expect(asset.Quantidade).toBe(12);
-        expect(asset.precoAtual).toBe(8.5);
-        expect(asset['Valor Atualizado']).toBeCloseTo(12 * 8.5, 2);
+        expect(asset.precoAtual).toBe(9);
+        expect(asset['Valor Atualizado']).toBeCloseTo(12 * 9, 2);
     });
 
     it('keeps zero-valued positions at zero and reconciles invested, cash and net worth', async () => {
         const service = new PortfolioService();
         const dashboard = await service.getDashboardFormat(1, { 'SEMVALOR.SA': 0 }, 1, [
-            { id: 1, symbol: 'TEST11.SA', quantity: 2, avg_price: 10, type: 'etfs', sector: 'Índices' },
+            { id: 1, symbol: 'TEST11.SA', quantity: 2, avg_price: 8, reference_price: 10, type: 'etfs', sector: 'Índices' },
             { id: 2, symbol: 'CAIXA', quantity: 15, avg_price: 1, type: 'caixa' },
             { id: 3, symbol: 'SEMVALOR.SA', quantity: 50, avg_price: 0, type: 'acoes' }
         ]);
@@ -86,7 +86,7 @@ describe('PortfolioService current value calculation', () => {
         expect(dbMocks.transaction).toHaveBeenCalledTimes(1);
         expect(assetInserts).toHaveLength(2);
         expect(positionInserts).toHaveLength(2);
-        expect(positionInserts.map(([, params]) => params.length)).toEqual([900, 300]);
+        expect(positionInserts.map(([, params]) => params.length)).toEqual([990, 330]);
         expect(assetInserts[0][0]).toContain('DO UPDATE SET type = EXCLUDED.type');
     });
 });

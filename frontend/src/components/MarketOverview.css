@@ -1,0 +1,13 @@
+.market-overview header, .market-overview dl > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+.market-overview header h3, .market-overview dd { margin: 0; }
+.market-overview dl { margin: 1rem 0; }
+.market-overview dl > div { padding: .65rem 0; border-top: 1px solid var(--glass-border); }
+.market-overview dd { text-align: right; font-variant-numeric: tabular-nums; }
+.market-overview small { display: block; color: var(--text-muted); }
+.market-overview [data-direction="1"] { color: #5eead4; }
+.market-overview [data-direction="-1"] { color: #fda4af; }

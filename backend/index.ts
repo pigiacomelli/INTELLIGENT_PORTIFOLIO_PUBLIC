@@ -1,3 +1,4 @@
+import { getMarketOverview } from './services/marketOverview.js';
 import { logger } from './utils/logger.js';
 import express from 'express';
 import cors from 'cors';
@@ -50,6 +51,7 @@ const assetSchema = z.object({
     indexador: z.string().max(50).optional().nullable(),
     Quantidade: z.number().min(0).default(0),
     precoUnitario: z.number().min(0).default(0),
+    referencePrice: z.number().positive().nullable().optional(),
     confirmAveragePrice: z.boolean().optional(),
     vencimento: z.string().optional().nullable(),
     taxa: z.string().max(50).optional().nullable()
@@ -72,6 +74,7 @@ const analysisTargets = z.object({
     acoes_br: z.number().min(0).max(100),
     exterior: z.number().min(0).max(100),
     imobiliario: z.number().min(0).max(100),
+    cripto: z.number().min(0).max(100).default(0),
     alternativos: z.number().min(0).max(100),
     caixa: z.number().min(0).max(100)
 }).refine(targets => Math.abs(Object.values(targets).reduce((sum, value) => sum + value, 0) - 100) < 0.01, 'As metas devem somar 100%.');
@@ -79,11 +82,17 @@ const analysisTargets = z.object({
 const analysisSettingsSchema = z.object({
     targets: analysisTargets.nullable(),
     assetMetadata: z.record(z.string().max(120), z.object({
+        cryptoPercent: z.number().min(0).max(100).optional(),
+        usdPercent: z.number().min(0).max(100).optional(),
+        underlying: z.string().max(100).optional(),
         foreignPercent: z.number().min(0).max(100).optional(),
         currency: z.enum(['BRL', 'USD', 'EUR', 'OUTRA']).optional(),
         expenseRatio: z.number().min(0).max(100).optional(),
         liquidityDays: z.number().int().min(0).max(36500).optional(),
         issuer: z.string().trim().max(100).optional(),
+        fgcEligible: z.boolean().optional(),
+        fgcGroup: z.string().trim().max(100).optional(),
+        incomeType: z.enum(['fixed', 'variable']).optional(),
         sector: z.string().trim().max(100).optional()
     }))
 });
@@ -290,6 +299,14 @@ app.delete('/api/auth/me', authenticateToken, async (req, res) => {
 
 // --- Market Data Routes ---
 
+app.get('/api/market/overview', authenticateToken, async (_req, res) => {
+    try {
+        res.json(await getMarketOverview());
+    } catch {
+        res.status(503).json({ error: 'Cotações de mercado indisponíveis.' });
+    }
+});
+
 app.get('/api/market/price/:ticker', authenticateToken, async (req, res) => {
     try {
         const ticker = tickerSchema.parse(req.params.ticker).toUpperCase();
@@ -359,7 +376,7 @@ app.get('/api/portfolio', authenticateToken, checkSubscription, async (req, res)
         }
 
         const dashboard = await getDashboardWithCurrentPrices(userId, portfolioId);
-        if (portfolioId && await getOwnedPortfolioId(userId, portfolioId)) {
+        if (!dashboard.missingQuotes && portfolioId && await getOwnedPortfolioId(userId, portfolioId)) {
             try {
                 const db = await getDb();
                 await db.run(
@@ -563,8 +580,8 @@ app.post('/api/portfolio/asset', authenticateToken, checkSubscription, async (re
         if (!targetId) return res.status(400).json({ error: 'Carteira não encontrada.' });
 
         await db.run(
-            `INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id, vencimento, taxa, cost_confirmed)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id, vencimento, taxa, cost_confirmed, reference_price)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 userId,
                 assetData.ticker.toUpperCase(),
@@ -577,7 +594,8 @@ app.post('/api/portfolio/asset', authenticateToken, checkSubscription, async (re
                 targetId,
                 assetData.vencimento || null,
                 assetData.taxa || null,
-                1
+                assetData.precoUnitario > 0 ? 1 : 0,
+                assetData.referencePrice ?? null
             ]
         );
 
@@ -609,7 +627,7 @@ app.put('/api/portfolio/asset/:id', authenticateToken, checkSubscription, async 
 
         await db.run(
             `UPDATE portfolios 
-             SET symbol = ?, quantity = ?, avg_price = ?, instituicao = ?, indexador = ?, emissor = ?, vencimento = ?, taxa = ?, cost_confirmed = ?
+             SET symbol = ?, quantity = ?, avg_price = ?, instituicao = ?, indexador = ?, emissor = ?, vencimento = ?, taxa = ?, cost_confirmed = ?, reference_price = CASE WHEN ? THEN ? ELSE reference_price END
              WHERE id = ? AND user_id = ?`,
             [
                 assetData.ticker.toUpperCase(),
@@ -620,7 +638,8 @@ app.put('/api/portfolio/asset/:id', authenticateToken, checkSubscription, async 
                 assetData.Emissor,
                 assetData.vencimento || null,
                 assetData.taxa || null,
-                ['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(assetData.category) || assetData.confirmAveragePrice ? 1 : 0,
+                ['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(assetData.category) || (assetData.confirmAveragePrice && assetData.precoUnitario > 0) ? 1 : 0,
+                assetData.referencePrice === undefined ? 0 : 1, assetData.referencePrice ?? null,
                 req.params.id,
                 req.userId!
             ]

@@ -7,7 +7,7 @@ export interface PortfolioAsset {
     quantity: number;
     avg_price: number;
     cost_confirmed?: number;
-    current_price?: number;
+    reference_price?: number;
     name?: string;
     type?: string;
     sector?: string;
@@ -21,9 +21,10 @@ export interface PortfolioAsset {
 
 export class PortfolioService {
     private priceFor(asset: PortfolioAsset, currentPrices: Record<string, number>): number {
+        if (['renda_fixa','tesouro','coe','caixa','imoveis'].includes(asset.type || '')) return 1;
         const quote = currentPrices[asset.symbol];
         if (Number.isFinite(quote) && quote > 0) return quote;
-        return Number.isFinite(asset.avg_price) && asset.avg_price > 0 ? asset.avg_price : 0;
+        return asset.reference_price || 0;
     }
 
     private valueFor(asset: PortfolioAsset, currentPrices: Record<string, number>): number {
@@ -121,7 +122,7 @@ export class PortfolioService {
         let totalInvested = 0;
         let confirmedCurrentValue = 0;
         for (const asset of assets) {
-            if (asset.type === 'caixa' || !asset.cost_confirmed) continue;
+            if (asset.type === 'caixa' || !asset.cost_confirmed || !this.priceFor(asset, currentPrices)) continue;
             totalInvested += asset.quantity * asset.avg_price;
             confirmedCurrentValue += this.valueFor(asset, currentPrices);
         }
@@ -165,11 +166,12 @@ export class PortfolioService {
                 id: asset.id,
                 ticker: asset.symbol,
                 Quantidade: asset.quantity,
-                precoUnitario: asset.avg_price,
+                precoUnitario: hasCostBasis ? asset.avg_price : undefined,
+                referencePrice: asset.reference_price,
                 precoAtual: priceToUse,
                 costConfirmed: hasCostBasis,
-                lucroPrejuizo: type === 'caixa' || !hasCostBasis ? undefined : valorAtualizado - cost,
-                lucroPrejuizoPercentual: type === 'caixa' || !hasCostBasis || cost <= 0 ? undefined : (valorAtualizado - cost) / cost * 100,
+                lucroPrejuizo: type === 'caixa' || !hasCostBasis || !priceToUse ? undefined : valorAtualizado - cost,
+                lucroPrejuizoPercentual: type === 'caixa' || !hasCostBasis || !priceToUse || cost <= 0 ? undefined : (valorAtualizado - cost) / cost * 100,
                 "Valor Atualizado": valorAtualizado,
                 Instituição: asset.instituicao,
                 Emissor: asset.emissor,
@@ -187,7 +189,7 @@ export class PortfolioService {
             patrimonioAtual += valorAtualizado;
             if (type !== 'caixa') {
                 totalInvestido += valorAtualizado;
-                if (hasCostBasis) {
+                if (hasCostBasis && priceToUse) {
                     confirmedCost += cost;
                     confirmedCurrentValue += valorAtualizado;
                 }
@@ -199,6 +201,7 @@ export class PortfolioService {
             totais,
             totalInvestido,
             patrimonioAtual,
+            missingQuotes: portfolio.filter(asset => asset.quantity > 0 && !this.priceFor(asset,currentPrices)).length,
             lucroPrejuizo: confirmedCurrentValue - confirmedCost,
             lucroPrejuizoPercentual: confirmedCost > 0 ? (confirmedCurrentValue - confirmedCost) / confirmedCost * 100 : 0,
             allocations: {
@@ -253,14 +256,14 @@ export class PortfolioService {
                     const indexador = asset.indexador ? String(asset.indexador).trim().substring(0, 50) : null;
                     const quantity = Math.max(0, Number(asset.Quantidade) || 0);
                     const confirmedPrice = confirmedPrices.get(`${symbol}|${instituicao || ''}`);
-                    const avgPrice = confirmedPrice ?? Math.max(0, Number(asset.precoUnitario) || 0);
+                    const quote = Number(asset.precoAtual ?? asset.precoUnitario);
 
                     // For assets table (bulk update metadata)
                     assetsParams.push(symbol, symbol, category);
 
                     // For portfolios table (bulk insert positions)
                     const valueBased = ['renda_fixa', 'tesouro', 'coe', 'caixa', 'imoveis'].includes(category);
-                    portfoliosParams.push(userId, symbol, quantity, avgPrice, instituicao, indexador, emissor, 'b3', targetPortfolioId, confirmedPrice !== undefined || valueBased ? 1 : 0);
+                    portfoliosParams.push(userId, symbol, quantity, valueBased ? 1 : confirmedPrice ?? 0, instituicao, indexador, emissor, 'b3', targetPortfolioId, confirmedPrice !== undefined || valueBased ? 1 : 0, Number.isFinite(quote) && quote > 0 ? quote : null);
 
                     validAssetCount++;
                 }
@@ -281,9 +284,9 @@ export class PortfolioService {
                         ON CONFLICT (symbol) DO UPDATE SET type = EXCLUDED.type
                     `, assetsParams.slice(offset * 3, (offset + count) * 3));
                     await tx.run(`
-                        INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id, cost_confirmed)
-                        VALUES ${placeholders(10)}
-                    `, portfoliosParams.slice(offset * 10, (offset + count) * 10));
+                        INSERT INTO portfolios (user_id, symbol, quantity, avg_price, instituicao, indexador, emissor, source, portfolio_id, cost_confirmed, reference_price)
+                        VALUES ${placeholders(11)}
+                    `, portfoliosParams.slice(offset * 11, (offset + count) * 11));
                 }
 
                 logger.info(`[IMPORT] Successfully imported ${validAssetCount} assets for user ${userId} in bulk.`);

@@ -27,6 +27,7 @@ export interface Portfolio {
     ativos: { [key: string]: Asset[] };
     totais: { [key: string]: number };
     totalInvestido?: number;
+    missingQuotes?: number;
     patrimonioAtual?: number;
     lucroPrejuizo?: number;
     lucroPrejuizoPercentual?: number;

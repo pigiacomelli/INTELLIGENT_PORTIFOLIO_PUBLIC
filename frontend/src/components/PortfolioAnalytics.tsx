@@ -1,23 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
-import axios from 'axios';
-import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { ContributionSimulator } from './ContributionSimulator';
+import { useMemo, useState } from 'react';
 import type { Asset, Portfolio } from '../utils/dashboardUtils';
-import { PortfolioAllocationOverview } from './PortfolioAllocationOverview';
+import { ExposureSummary, PortfolioAllocationOverview } from './PortfolioAllocationOverview';
 import {
-    analyzePortfolio, assetKey, estimatedReturn, MACRO_CLASSES, money, percent,
-    type AllocationTargets, type AnalysisData, type AssetMetadata, type CashFlow
+    analyzePortfolio, assetKey, categoryExposure, MACRO_CLASSES, money, percent,
+    type AllocationTargets, type AnalysisData, type AssetMetadata
 } from '../utils/portfolioAnalysis';
 
-type View = 'overview' | 'allocation' | 'risks' | 'performance';
+type View = 'overview' | 'allocation' | 'risks' | 'simulator';
 type Props = {
     view: View;
     portfolio: Portfolio;
     analysis: AnalysisData;
-    portfolioId: number | null;
     onSaveSettings: (targets: AllocationTargets | null, assetMetadata: AssetMetadata) => Promise<void>;
-    onAddFlow: (flow: Omit<CashFlow, 'id'>) => Promise<void>;
-    onDeleteFlow: (id: number) => Promise<void>;
-    onConfirmFlowHistory: (confirmed: boolean) => Promise<void>;
 };
 
 const categoryName: Record<string, string> = {
@@ -26,8 +21,6 @@ const categoryName: Record<string, string> = {
     fundos: 'Fundos', imoveis: 'Imóveis', renda_fixa: 'Renda fixa', tesouro: 'Tesouro',
     coe: 'COE', cripto: 'Cripto', caixa: 'Caixa'
 };
-const formatDate = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString('pt-BR');
-
 function ValueRows({ rows, total, limit = 5, empty = 'Nenhum dado informado.' }: {
     rows: { name: string; value: number }[]; total: number; limit?: number; empty?: string;
 }) {
@@ -41,49 +34,38 @@ function ValueRows({ rows, total, limit = 5, empty = 'Nenhum dado informado.' }:
     ))}</div>;
 }
 
-export function PortfolioAnalytics({ view, portfolio, analysis, portfolioId, onSaveSettings, onAddFlow, onDeleteFlow, onConfirmFlowHistory }: Props) {
+export function PortfolioAnalytics({ view, portfolio, analysis, onSaveSettings }: Props) {
     const metrics = useMemo(() => analyzePortfolio(portfolio, analysis.assetMetadata), [portfolio, analysis.assetMetadata]);
     const [editingTargets, setEditingTargets] = useState(false);
     const [targetsDraft, setTargetsDraft] = useState<AllocationTargets>(() => analysis.targets || {
-        renda_fixa: 0, acoes_br: 0, exterior: 0, imobiliario: 0, alternativos: 0, caixa: 0
+        renda_fixa: 0, acoes_br: 0, exterior: 0, imobiliario: 0, alternativos: 0, cripto: 0, caixa: 0
     });
+    const [fgcStatus, setFgcStatus] = useState('');
+    const [fgcGroup, setFgcGroup] = useState('');
+    const [incomeType, setIncomeType] = useState<AssetMetadata[string]['incomeType']>();
+    const [deposit, setDeposit] = useState('');
+    const [crypto, setCrypto] = useState('');
+    const [usd, setUsd] = useState('');
+    const [underlying, setUnderlying] = useState('');
     const [editingAsset, setEditingAsset] = useState('');
     const [assetSearch, setAssetSearch] = useState('');
     const [metadataDraft, setMetadataDraft] = useState<{ foreignPercent: string; currency: string; expenseRatio: string; liquidityDays: string; issuer: string; sector: string }>({
         foreignPercent: '', currency: '', expenseRatio: '', liquidityDays: '', issuer: '', sector: ''
     });
-    const [flowType, setFlowType] = useState<'aporte' | 'retirada'>('aporte');
-    const [flowDate, setFlowDate] = useState(new Date().toISOString().slice(0, 10));
-    const [flowAmount, setFlowAmount] = useState('');
     const [error, setError] = useState('');
+    const [savedKey, setSavedKey] = useState('');
     const [saving, setSaving] = useState(false);
-    const [cdi, setCdi] = useState<{ returnPercent: number; throughDate: string } | null>(null);
-    const allocations = Object.entries(portfolio.totais).filter(([, value]) => value > 0)
-        .map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
     const positions = [...new Map(metrics.positions.map(asset => [assetKey(asset.category, asset), asset])).values()]
         .sort((a, b) => a.ticker.localeCompare(b.ticker));
     const filteredPositions = positions.filter(asset => assetKey(asset.category, asset) === editingAsset || `${asset.ticker} ${categoryName[asset.category] || asset.category}`.toLocaleLowerCase('pt-BR').includes(assetSearch.toLocaleLowerCase('pt-BR')));
     const selectedAsset = positions.find(asset => assetKey(asset.category, asset) === editingAsset);
+    const fixed = categoryExposure(selectedAsset?.category);
     const targetSum = Object.values(targetsDraft).reduce((sum, value) => sum + value, 0);
     const intlTotal = metrics.directForeign + metrics.indirectForeign;
-    const cash = metrics.macroValues.caixa;
-    const topAsset = metrics.topAssets[0];
-    const returnEstimate = estimatedReturn(analysis);
-    const firstSnapshot = analysis.snapshots[0]?.date;
-    const lastSnapshot = analysis.snapshots.at(-1)?.date;
-
-    useEffect(() => {
-        if (view !== 'performance' || !portfolioId || !firstSnapshot || !lastSnapshot || firstSnapshot === lastSnapshot) return;
-        let active = true;
-        axios.get('/api/portfolio/analysis/benchmark', { params: { portfolioId, from: firstSnapshot, to: lastSnapshot } })
-            .then(response => { if (active) setCdi(response.data.returnPercent === undefined ? null : response.data); })
-            .catch(() => { if (active) setCdi(null); });
-        return () => { active = false; };
-    }, [view, portfolioId, firstSnapshot, lastSnapshot]);
 
     const startTargets = () => {
         setTargetsDraft(analysis.targets || {
-            renda_fixa: 0, acoes_br: 0, exterior: 0, imobiliario: 0, alternativos: 0, caixa: 0
+            renda_fixa: 0, acoes_br: 0, exterior: 0, imobiliario: 0, alternativos: 0, cripto: 0, caixa: 0
         });
         setEditingTargets(true);
         setError('');
@@ -96,8 +78,15 @@ export function PortfolioAnalytics({ view, portfolio, analysis, portfolioId, onS
         finally { setSaving(false); }
     };
     const selectAsset = (key: string) => {
+        setSavedKey('');
         setEditingAsset(key);
         const saved = analysis.assetMetadata[key] || {};
+        setFgcStatus(saved.fgcEligible === undefined ? '' : String(saved.fgcEligible));
+        setFgcGroup(saved.fgcGroup || '');
+        setIncomeType(saved.incomeType);
+        setCrypto(saved.cryptoPercent?.toString() || '');
+        setUsd(saved.usdPercent?.toString() || '');
+        setUnderlying(saved.underlying || '');
         setMetadataDraft({
             foreignPercent: saved.foreignPercent?.toString() || '', currency: saved.currency || '',
             expenseRatio: saved.expenseRatio?.toString() || '', liquidityDays: saved.liquidityDays?.toString() || '',
@@ -115,7 +104,13 @@ export function PortfolioAnalytics({ view, portfolio, analysis, portfolioId, onS
             (liquidityDays !== undefined && (!Number.isInteger(liquidityDays) || liquidityDays < 0))) {
             return setError('Revise os percentuais e o prazo de liquidez.');
         }
+        if ([Number(crypto), Number(usd)].some(n => !Number.isFinite(n) || n < 0 || n > 100)) return setError('Informe percentuais entre 0 e 100.');
+        if (fgcStatus === 'true' && !fgcGroup.trim()) return setError('Informe o conglomerado do título elegível.');
         const next = { ...analysis.assetMetadata, [editingAsset]: {
+            incomeType,
+            fgcEligible: fgcStatus === '' ? undefined : fgcStatus === 'true',
+            fgcGroup: fgcStatus === 'true' ? fgcGroup.trim() : undefined,
+            cryptoPercent: parseOptional(crypto), usdPercent: parseOptional(usd), underlying: underlying.trim(),
             ...(foreignPercent === undefined ? {} : { foreignPercent }),
             ...(metadataDraft.currency ? { currency: metadataDraft.currency as 'BRL' | 'USD' | 'EUR' | 'OUTRA' } : {}),
             ...(expenseRatio === undefined ? {} : { expenseRatio }),
@@ -124,47 +119,37 @@ export function PortfolioAnalytics({ view, portfolio, analysis, portfolioId, onS
             ...(metadataDraft.sector.trim() ? { sector: metadataDraft.sector.trim() } : {})
         } };
         setSaving(true); setError('');
-        try { await onSaveSettings(analysis.targets, next); }
+        try { await onSaveSettings(analysis.targets, next); setSavedKey(editingAsset); }
         catch { setError('Não foi possível salvar os detalhes do ativo.'); }
         finally { setSaving(false); }
     };
-    const saveFlow = async (event: React.FormEvent) => {
-        event.preventDefault();
-        const amount = Number(flowAmount);
-        if (!Number.isFinite(amount) || amount <= 0) return setError('Informe um valor maior que zero.');
-        setSaving(true); setError('');
-        try { await onAddFlow({ date: flowDate, type: flowType, amount }); setFlowAmount(''); }
-        catch { setError('Não foi possível registrar a movimentação.'); }
-        finally { setSaving(false); }
-    };
-    const confirmFlowHistory = async () => {
-        setSaving(true); setError('');
-        try { await onConfirmFlowHistory(!analysis.flowsCompleteFrom); }
-        catch { setError('Não foi possível atualizar a confirmação dos fluxos.'); }
-        finally { setSaving(false); }
-    };
-
-    if (view === 'overview') return <div className="analysis-page">
-        <div className="analysis-kpis">
-            <div><span>Patrimônio total</span><strong>{money(metrics.total)}</strong></div>
-            <div><span>Caixa disponível</span><strong>{money(cash)}</strong><small>{percent(metrics.total ? cash / metrics.total * 100 : 0)} da carteira</small></div>
-            <div><span>Rentabilidade estimada</span><strong>{returnEstimate === null ? '—' : percent(returnEstimate)}</strong><small>{returnEstimate === null ? 'Aguardando histórico completo' : `Desde ${new Date(`${analysis.snapshots[0].date}T12:00:00Z`).toLocaleDateString('pt-BR')}`}</small></div>
-        </div>
-        <PortfolioAllocationOverview allocations={allocations} total={metrics.total} indirectForeign={metrics.indirectForeign} unknownLookthrough={metrics.unknownLookthrough} />
-        <section className="glass-card analysis-section">
-            <div className="analysis-section__heading"><h3>O que merece atenção</h3><span>{metrics.positions.length} posições cadastradas</span></div>
-            <div className="analysis-attention-grid">
-                <div><span>Maior ativo</span><strong>{topAsset?.name || '—'}</strong><small>{topAsset ? `${percent(topAsset.value / (metrics.total || 1) * 100)} · ${money(topAsset.value)}` : 'Sem posições'}</small></div>
-                <div><span>Exterior identificado</span><strong>{percent(intlTotal / (metrics.total || 1) * 100)}</strong><small>{metrics.unknownLookthrough > 0 ? `${money(metrics.unknownLookthrough)} em fundos/ETFs BR sem classificação` : 'Classificação informada'}</small></div>
-                <div><span>Cotações a revisar</span><strong>{money(metrics.unquotedMarketValue + metrics.staleMarketValue)}</strong><small>Sem cotação automática ou atualizada há mais de 48 h</small></div>
-            </div>
-        </section>
-    </div>;
+    if (view === 'simulator') return <ContributionSimulator portfolio={portfolio} metadata={analysis.assetMetadata} metrics={metrics} />;
+    if (view === 'overview') return <div className="analysis-page"><PortfolioAllocationOverview metrics={metrics} /><ExposureSummary metrics={metrics} /></div>;
 
     if (view === 'allocation') return <div className="analysis-page">
         <div className="analysis-title-row"><div><h2>Alocação</h2><p>Compare a distribuição atual com suas metas. Metas não alteram investimentos.</p></div><button className="analysis-button" onClick={startTargets}>Definir metas</button></div>
+        <ExposureSummary metrics={metrics} />
+        <section onChange={() => setSavedKey('')} className="glass-card analysis-section"><h3>Editar exposição por ativo</h3><p>Informe a parcela do valor do ativo em cada exposição. Um mesmo real pode estar exposto a cripto, ao exterior e ao dólar.</p><div className="analysis-form-grid"><label>Buscar ativo<input type="search" placeholder="Nome ou ticker" value={assetSearch} onChange={event => setAssetSearch(event.target.value)} /></label><label>Ativo<select value={editingAsset} onChange={event => selectAsset(event.target.value)}><option value="">Selecione um ativo</option>{filteredPositions.map(asset => <option key={assetKey(asset.category, asset)} value={assetKey(asset.category, asset)}>{asset.ticker} · {categoryName[asset.category] || asset.category}</option>)}</select></label></div>{selectedAsset && <>
+            {fixed.foreignPercent !== undefined && <p className="analysis-note">{selectedAsset.category === 'bonds'
+                ? 'Bonds entram integralmente em renda fixa e na carteira internacional. A parcela em dólar é informada por ativo.'
+                : 'Nesta carteira, ETFs internacionais entram integralmente nas exposições internacional e ao dólar.'}</p>}
+            <div className="analysis-form-grid">
+            <label>Cripto (%)<input type="number" min="0" max="100" step="any" placeholder="Não informado" disabled={fixed.cryptoPercent !== undefined} value={fixed.cryptoPercent ?? crypto} onChange={e => setCrypto(e.target.value)} /></label>
+            {['etfs', 'etfs_internacional', 'fundos'].includes(selectedAsset.category) && <label>Tipo de renda da parcela fora de cripto
+                <select value={incomeType || ''} onChange={e => setIncomeType(e.target.value as typeof incomeType || undefined)}>
+                    <option value="">Não informado</option><option value="fixed">Renda fixa</option><option value="variable">Renda variável</option>
+                </select></label>}
+            {selectedAsset.category === 'renda_fixa' && <><label>Garantia ordinária do FGC
+                <select value={fgcStatus} onChange={e => setFgcStatus(e.target.value)}>
+                    <option value="">Não informada</option><option value="true">Título elegível</option><option value="false">Sem cobertura</option>
+                </select></label>{fgcStatus === 'true' && <label>Instituição ou conglomerado emissor
+                    <input list="fgc-groups" maxLength={100} value={fgcGroup} onChange={e => setFgcGroup(e.target.value)} />
+                    <datalist id="fgc-groups">{[...metrics.fgcGroups.keys()].map(group => <option key={group} value={group} />)}</datalist>
+                </label>}</>}
+            <label>Referência econômica<input maxLength={100} placeholder="Ex.: Bitcoin" value={underlying} onChange={e => setUnderlying(e.target.value)} /></label>
+            <label>Exposição ao dólar (%)<input type="number" min="0" max="100" step="any" placeholder="Não informada" disabled={fixed.usdPercent !== undefined} value={fixed.usdPercent ?? usd} onChange={e => setUsd(e.target.value)} /></label><label>Parcela internacional (%)<input type="number" min="0" max="100" step="0.1" placeholder="Não informado" disabled={fixed.foreignPercent !== undefined} value={fixed.foreignPercent ?? metadataDraft.foreignPercent} onChange={event => setMetadataDraft(current => ({ ...current, foreignPercent: event.target.value }))} /></label><label>Moeda de cotação<select value={metadataDraft.currency} onChange={event => setMetadataDraft(current => ({ ...current, currency: event.target.value }))}><option value="">Não informada</option><option value="BRL">BRL</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="OUTRA">Outra</option></select></label><label>Taxa anual (%)<input type="number" min="0" max="100" step="0.01" placeholder="Não informada" value={metadataDraft.expenseRatio} onChange={event => setMetadataDraft(current => ({ ...current, expenseRatio: event.target.value }))} /></label><label>Liquidez (dias)<input type="number" min="0" step="1" placeholder="Não informada" value={metadataDraft.liquidityDays} onChange={event => setMetadataDraft(current => ({ ...current, liquidityDays: event.target.value }))} /></label><label>Emissor<input type="text" maxLength={100} placeholder="Não informado" value={metadataDraft.issuer} onChange={event => setMetadataDraft(current => ({ ...current, issuer: event.target.value }))} /></label><label>Setor<input type="text" maxLength={100} placeholder="Não informado" value={metadataDraft.sector} onChange={event => setMetadataDraft(current => ({ ...current, sector: event.target.value }))} /></label></div><div className="analysis-actions"><button className="analysis-button" disabled={saving} onClick={saveMetadata}>Salvar exposição</button>{savedKey === editingAsset && <span role="status">Exposição salva. Totais atualizados.</span>}</div></>}{error && <p className="analysis-error" role="alert">{error}</p>}</section>
         <section className="glass-card analysis-section">
-            <h3>Classes principais</h3>
+            <h3>Alocação econômica</h3>
             <div className="analysis-macro-list">{MACRO_CLASSES.map(item => {
                 const actual = metrics.total ? metrics.macroValues[item.id] / metrics.total * 100 : 0;
                 const target = analysis.targets?.[item.id];
@@ -174,14 +159,37 @@ export function PortfolioAnalytics({ view, portfolio, analysis, portfolioId, onS
                     <div className="analysis-target-track"><div style={{ width: `${actual}%` }} />{target !== undefined && <i style={{ left: `${target}%` }} />}</div>
                 </div>;
             })}</div>
-            <p className="analysis-note">ETFs BR são agrupados pela classe de cadastro. A exposição ao exterior dentro deles aparece abaixo quando informada.</p>
+            <p className="analysis-note">Cada real aparece em uma única classe. A parcela cripto entra primeiro, seguida da parcela internacional até o limite do saldo. O restante fica na classe de origem ou em Outros investimentos para posições originalmente internacionais ou cripto.</p>
         </section>
+
+        <section className="glass-card analysis-section"><h3>Distribuir aporte por metas</h3>
+            {Boolean(portfolio.missingQuotes) && <p>Complete as cotações para simular com o patrimônio integral.</p>}
+            <label>Valor do aporte (R$) <input disabled={Boolean(portfolio.missingQuotes)} type="number" min="0.01" step="0.01" value={deposit} onChange={e => setDeposit(e.target.value)} /></label>
+            {!portfolio.missingQuotes && Number(deposit) > 0 && Number.isSafeInteger(Math.round(Number(deposit)*100)) && (() => {
+                const amount = Math.round(Number(deposit)*100)/100;
+                if (!amount) return null;
+                const after = metrics.total + amount;
+                const targets = analysis.targets;
+                const gaps = MACRO_CLASSES.map(c => Math.max(0, after * (targets?.[c.id] || 0)/100 - metrics.macroValues[c.id]));
+                const totalGap = gaps.reduce((a,b) => a+b, 0);
+                let cumulative = 0;
+                let distributed = 0;
+                return <><p>Após o aporte: {money(after)}. {metrics.total > 0 && <>O aporte equivale a {percent(amount / metrics.total * 100)} do patrimônio atual e </>}{percent(amount / after * 100)} do patrimônio final.</p>
+                {targets && totalGap > 0 ? <table><thead><tr><th>Classe</th><th>Hoje</th><th>Aplicar</th><th>% do aporte</th><th>Após aporte</th></tr></thead><tbody>
+                {MACRO_CLASSES.map((c,i) => {
+                    cumulative += gaps[i];
+                    const cents = Math.round(amount * 100 * cumulative / totalGap);
+                    const share = (cents - distributed)/100;
+                    distributed = cents;
+                    return <tr key={c.id}><td>{c.label}</td><td>{percent(metrics.macroValues[c.id]/(metrics.total || 1)*100)}</td><td>{money(share)}</td><td>{percent(share/amount*100)}</td><td>{percent((metrics.macroValues[c.id]+share)/after*100)}</td></tr>;
+                })}</tbody></table> : <p>Defina as metas para distribuir o aporte por classe.</p>}</>;
+            })()}</section>
         {editingTargets && <section className="glass-card analysis-section"><h3>Suas metas</h3><div className="analysis-form-grid">{MACRO_CLASSES.map(item => <label key={item.id}>{item.label}<input type="number" min="0" max="100" step="0.1" value={targetsDraft[item.id]} onChange={event => setTargetsDraft(current => ({ ...current, [item.id]: Number(event.target.value) }))} /></label>)}</div><div className="analysis-actions"><span>Soma: {percent(targetSum)}</span><button className="analysis-button" disabled={saving} onClick={saveTargets}>Salvar metas</button><button className="analysis-button analysis-button--quiet" onClick={() => setEditingTargets(false)}>Cancelar</button></div>{error && <p className="analysis-error" role="alert">{error}</p>}</section>}
         <div className="analysis-two-columns">
             <section className="glass-card analysis-section"><h3>Exposição internacional</h3><div className="analysis-big-number">{percent(intlTotal / (metrics.total || 1) * 100)}</div><p>{money(metrics.directForeign)} em classes internacionais · {money(metrics.indirectForeign)} de exposição indireta informada.</p><p className="analysis-note">{money(metrics.unknownLookthrough)} em fundos/ETFs BR ainda sem classificação. A exposição real pode ser maior.</p></section>
             <section className="glass-card analysis-section"><h3>Moeda de cotação informada</h3><ValueRows rows={metrics.currencies} total={metrics.total} empty="Informe a moeda dos ativos para ver a distribuição." /><p className="analysis-note">Cobertura: {percent(metrics.classifiedCurrencyValue / (metrics.total || 1) * 100)} do patrimônio. Moeda de cotação não equivale à exposição cambial dos ativos subjacentes.</p></section>
         </div>
-        <section className="glass-card analysis-section"><h3>Detalhes para a análise</h3><p>Informe exposição internacional, moeda, taxa, liquidez, emissor e setor quando souber esses dados.</p><div className="analysis-form-grid"><label>Buscar ativo<input type="search" placeholder="Nome ou ticker" value={assetSearch} onChange={event => setAssetSearch(event.target.value)} /></label><label>Ativo<select value={editingAsset} onChange={event => selectAsset(event.target.value)}><option value="">Selecione um ativo</option>{filteredPositions.map(asset => <option key={assetKey(asset.category, asset)} value={assetKey(asset.category, asset)}>{asset.ticker} · {categoryName[asset.category] || asset.category}</option>)}</select></label></div>{selectedAsset && <><div className="analysis-form-grid"><label>Exterior indireto (%)<input type="number" min="0" max="100" step="0.1" placeholder="Não informado" value={metadataDraft.foreignPercent} onChange={event => setMetadataDraft(current => ({ ...current, foreignPercent: event.target.value }))} /></label><label>Moeda de cotação<select value={metadataDraft.currency} onChange={event => setMetadataDraft(current => ({ ...current, currency: event.target.value }))}><option value="">Não informada</option><option value="BRL">BRL</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="OUTRA">Outra</option></select></label><label>Taxa anual (%)<input type="number" min="0" max="100" step="0.01" placeholder="Não informada" value={metadataDraft.expenseRatio} onChange={event => setMetadataDraft(current => ({ ...current, expenseRatio: event.target.value }))} /></label><label>Liquidez (dias)<input type="number" min="0" step="1" placeholder="Não informada" value={metadataDraft.liquidityDays} onChange={event => setMetadataDraft(current => ({ ...current, liquidityDays: event.target.value }))} /></label><label>Emissor<input type="text" maxLength={100} placeholder="Não informado" value={metadataDraft.issuer} onChange={event => setMetadataDraft(current => ({ ...current, issuer: event.target.value }))} /></label><label>Setor<input type="text" maxLength={100} placeholder="Não informado" value={metadataDraft.sector} onChange={event => setMetadataDraft(current => ({ ...current, sector: event.target.value }))} /></label></div><div className="analysis-actions"><button className="analysis-button" disabled={saving} onClick={saveMetadata}>Salvar detalhes</button></div></>}{error && <p className="analysis-error" role="alert">{error}</p>}</section>
+
     </div>;
 
     if (view === 'risks') {
@@ -197,12 +205,5 @@ export function PortfolioAnalytics({ view, portfolio, analysis, portfolioId, onS
         </div>;
     }
 
-    const netFlows = analysis.cashFlows.reduce((sum, flow) => sum + (flow.type === 'aporte' ? flow.amount : -flow.amount), 0);
-    return <div className="analysis-page"><div className="analysis-title-row"><div><h2>Desempenho e custos</h2><p>Evolução do patrimônio e dados necessários para calcular o retorno.</p></div></div>
-        <div className="analysis-two-columns"><section className="glass-card analysis-section"><h3>Evolução do patrimônio</h3>{analysis.snapshots.length > 1 ? <div className="analysis-history-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={analysis.snapshots}><XAxis dataKey="date" tickFormatter={date => new Date(`${date}T12:00:00Z`).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} /><YAxis tickFormatter={value => new Intl.NumberFormat('pt-BR', { notation: 'compact' }).format(value)} width={65} /><Tooltip formatter={value => money(Number(value))} labelFormatter={label => new Date(`${label}T12:00:00Z`).toLocaleDateString('pt-BR')} /><Line type="monotone" dataKey="totalValue" stroke="var(--accent-blue)" strokeWidth={2} dot={false} /></LineChart></ResponsiveContainer></div> : <p className="analysis-empty">O histórico começa agora. O gráfico aparece após dois dias com registros.</p>}<p className="analysis-note">A evolução inclui aportes e retiradas; não é uma medida de rentabilidade.</p></section><section className="glass-card analysis-section"><h3>Rentabilidade e índices</h3><div className="analysis-big-number">{returnEstimate === null ? 'Ainda indisponível' : percent(returnEstimate)}</div><p>{returnEstimate === null ? 'O retorno depende de pelo menos dois dias de valores registrados e de um histórico completo de aportes e retiradas desde o primeiro valor.' : 'Retorno estimado pelo método Modified Dietz, ajustado pelos aportes e retiradas registrados. Valores diários não dão precisão intradiária.'}</p>{analysis.snapshots.length > 0 && <div className="analysis-actions"><button type="button" className="analysis-button analysis-button--quiet" disabled={saving} onClick={() => void confirmFlowHistory()}>{analysis.flowsCompleteFrom ? 'Desfazer confirmação dos fluxos' : `Confirmo todos os fluxos desde ${new Date(`${analysis.snapshots[0].date}T12:00:00Z`).toLocaleDateString('pt-BR')}`}</button></div>}<div className="analysis-value-list"><div className="analysis-value-row"><span>CDI no período</span><strong>{cdi ? percent(cdi.returnPercent) : "—"}</strong></div></div><p className="analysis-note">
-                {cdi ? `CDI acumulado de ${formatDate(firstSnapshot!)} a ${formatDate(cdi.throughDate)}, conforme série diária do Banco Central.` : 'O CDI aparece quando houver pelo menos dois dias registrados e a série oficial estiver disponível.'}
-                {' '}IPCA e Ibovespa dependem de séries compatíveis com o período da carteira.
-            </p>{error && <p className="analysis-error" role="alert">{error}</p>}</section></div>
-        <div className="analysis-two-columns"><section className="glass-card analysis-section"><h3>Aportes e retiradas</h3><p>Registre as movimentações externas para construir um histórico daqui em diante. Compras e vendas dentro da carteira não são aportes.</p><form className="analysis-flow-form" onSubmit={saveFlow}><label>Tipo<select value={flowType} onChange={event => setFlowType(event.target.value as 'aporte' | 'retirada')}><option value="aporte">Aporte</option><option value="retirada">Retirada</option></select></label><label>Data<input type="date" required value={flowDate} onChange={event => setFlowDate(event.target.value)} /></label><label>Valor (R$)<input type="number" min="0.01" step="0.01" required value={flowAmount} onChange={event => setFlowAmount(event.target.value)} /></label><button className="analysis-button" disabled={saving} type="submit">Registrar</button></form><p className="analysis-note">Saldo líquido registrado: {money(netFlows)}. Os registros não modificam suas posições.</p>{analysis.cashFlows.slice(0, 5).map(flow => <div className="analysis-flow-row" key={flow.id}><span>{new Date(`${flow.date}T12:00:00Z`).toLocaleDateString('pt-BR')} · {flow.type}</span><strong>{money(flow.amount)}</strong><button type="button" onClick={() => void onDeleteFlow(flow.id)} aria-label={`Excluir ${flow.type} de ${money(flow.amount)}`}>Excluir</button></div>)}{error && <p className="analysis-error" role="alert">{error}</p>}</section><section className="glass-card analysis-section"><h3>Custos anuais informados</h3><div className="analysis-big-number">{metrics.knownFeeValue ? money(metrics.estimatedAnnualFee) : '—'}</div><p>Estimativa anual das taxas cadastradas, calculada sobre os valores atuais das posições cobertas.</p><p className="analysis-note">Cobertura: {percent(metrics.knownFeeValue / (metrics.total || 1) * 100)} do patrimônio. Não inclui impostos, corretagem nem custos não informados. Cadastre as taxas em Alocação.</p></section></div>
-    </div>;
+    return null;
 }
